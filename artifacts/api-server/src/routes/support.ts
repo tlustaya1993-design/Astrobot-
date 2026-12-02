@@ -515,7 +515,7 @@ router.post("/tickets/:id/messages", async (req, res) => {
   }
 });
 
-/** n8n → app: owner message from Telegram Need Info bridge */
+/** n8n → app: owner message from Telegram Manual (client) bridge */
 router.post("/internal/owner-message", async (req, res) => {
   if (!bridgeAuthorized(req)) return res.status(401).json({ error: "unauthorized" });
 
@@ -526,6 +526,8 @@ router.post("/internal/owner-message", async (req, res) => {
       app_ticket_id?: number;
       public_id?: string;
       content?: string;
+      /** Preferred app status while owner chats with the client. Default: manual. */
+      status?: string;
     };
     const content = String(body.content || "").trim();
     if (!content) return res.status(400).json({ error: "content required" });
@@ -582,10 +584,15 @@ router.post("/internal/owner-message", async (req, res) => {
       })
       .returning();
 
+    // Manual client chat (A2): keep status=manual, not need_info (Albert contour).
+    const rawStatus = String(body.status || "manual").trim();
+    const nextStatus =
+      rawStatus === "manual" || rawStatus === "need_info" ? rawStatus : "manual";
+
     await database
       .update(supportTickets)
       .set({
-        status: "need_info",
+        status: nextStatus,
         bridgeOpen: true,
         updatedAt: new Date(),
       })
