@@ -62,7 +62,7 @@ export function canAffordRequest(
   return balance >= paidUnitsNeeded;
 }
 
-export function getPaidUnitsNeeded(
+export function getPaidUnitsForCharge(
   requestsUsed: number,
   requestCost: number,
   email: string | null | undefined,
@@ -74,6 +74,9 @@ export function getPaidUnitsNeeded(
   return Math.max(0, requestCost - freeRemaining);
 }
 
+/** Alias kept for callers/tests from main. */
+export const getPaidUnitsNeeded = getPaidUnitsForCharge;
+
 export function getBalanceAfterCharge(
   requestsUsed: number,
   requestsBalance: number,
@@ -84,6 +87,6 @@ export function getBalanceAfterCharge(
   if (isUnlimitedEmail(email)) return coerceNonNegInt(requestsBalance);
 
   const balance = coerceNonNegInt(requestsBalance);
-  const paidUnitsNeeded = getPaidUnitsNeeded(requestsUsed, requestCost, email);
+  const paidUnitsNeeded = getPaidUnitsForCharge(requestsUsed, requestCost, email);
   return Math.max(0, balance - paidUnitsNeeded);
 }

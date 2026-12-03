@@ -4,6 +4,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { db, paymentsTable, usersTable } from "@workspace/db";
 import {
   createYookassaPayment,
+  getYookassaPayment,
   parseYookassaNotification,
   YooKassaError,
   validateYookassaWebhook,
@@ -14,10 +15,11 @@ import {
   isUnlimitedEmail,
 } from "../lib/billing-policy.js";
 import { isAllowedPaymentReturnUrl } from "../lib/billing-payment-safety.js";
+import { syncYooKassaPaymentFromProvider } from "../lib/billing-credits.js";
 import {
-  applyCreditsIfNeededByPaymentId,
-  syncYooKassaPaymentFromProvider,
-} from "../lib/billing-credits.js";
+  settlePayment,
+  settlePaymentByInternalId,
+} from "../lib/settle-payment.js";
 
 const router: IRouter = Router();
 
@@ -678,20 +680,48 @@ router.post("/payments/reconcile", async (req, res) => {
   }
 
   let effectiveStatus = latest.status;
-  let applied = await applyCreditsIfNeededByPaymentId(latest.id);
+  let applied = 0;
 
-  // Fallback for cases when webhook was delayed/lost: reconcile directly with YooKassa.
-  // Always re-GET + verify before granting credits — never trust local status alone.
+  // Fallback when webhook was delayed/lost: re-GET + verify, then settle via ledger.
   if (
-    applied === 0 &&
     latest.providerPaymentId &&
     (!latest.webhookVerified || effectiveStatus !== "succeeded")
   ) {
     try {
       const synced = await syncYooKassaPaymentFromProvider(latest, "reconcile");
       effectiveStatus = synced.status;
-      if (synced.verifiedForCredits && effectiveStatus === "succeeded") {
-        applied = await applyCreditsIfNeededByPaymentId(latest.id);
+    } catch (err) {
+      logger.warn(
+        {
+          err,
+          paymentId: latest.id,
+          providerPaymentId: latest.providerPaymentId,
+          sessionId,
+        },
+        "Payment reconcile provider verification failed",
+      );
+      try {
+        const providerPayment = await getYookassaPayment(latest.providerPaymentId);
+        if (providerPayment?.status) {
+          effectiveStatus = providerPayment.status;
+        }
+      } catch (fetchErr) {
+        logger.warn(
+          {
+            err: fetchErr,
+            paymentId: latest.id,
+            providerPaymentId: latest.providerPaymentId,
+            sessionId,
+          },
+          "Payment reconcile fallback via YooKassa failed",
+        );
+      }
+    }
+  } else if (latest.providerPaymentId && effectiveStatus !== "succeeded") {
+    try {
+      const providerPayment = await getYookassaPayment(latest.providerPaymentId);
+      if (providerPayment?.status) {
+        effectiveStatus = providerPayment.status;
       }
     } catch (err) {
       logger.warn(
@@ -704,6 +734,19 @@ router.post("/payments/reconcile", async (req, res) => {
         "Payment reconcile fallback via YooKassa failed",
       );
     }
+  }
+
+  if (latest.providerPaymentId) {
+    const result = await settlePayment(latest.providerPaymentId, {
+      status: effectiveStatus,
+      metadata: latest.metadata,
+    });
+    applied = result.applied;
+    effectiveStatus = result.status;
+  } else {
+    const result = await settlePaymentByInternalId(latest.id);
+    applied = result.applied;
+    effectiveStatus = result.status;
   }
 
   res.json({ ok: true, applied, status: effectiveStatus });
@@ -723,6 +766,7 @@ router.post("/payments/webhook", async (req, res) => {
   }
 
   const providerPaymentId = notification.object.id;
+
   const [paymentRow] = await db
     .select()
     .from(paymentsTable)
@@ -735,30 +779,43 @@ router.post("/payments/webhook", async (req, res) => {
     .limit(1);
 
   if (!paymentRow) {
-    logger.warn({ providerPaymentId }, "Unknown payment webhook");
+    logger.warn({ providerPaymentId, event: "billing.webhook_unknown" }, "Unknown payment webhook");
     res.status(200).json({ ok: true });
     return;
   }
 
-  // Never trust notification.object.status / paid — always re-fetch from YooKassa.
-  let synced: { status: string; verifiedForCredits: boolean };
+  let settleStatus = notification.object.status;
   try {
-    synced = await syncYooKassaPaymentFromProvider(paymentRow, "webhook");
-  } catch (err) {
-    logger.warn(
-      {
-        err,
-        paymentId: paymentRow.id,
-        providerPaymentId,
-      },
-      "Payment webhook provider verification failed",
-    );
-    res.status(200).json({ ok: true });
-    return;
-  }
+  // Never trust notification alone — re-fetch from YooKassa before crediting.
+    const synced = await syncYooKassaPaymentFromProvider(paymentRow, "webhook");
+    settleStatus = synced.status;
 
-  if (synced.verifiedForCredits && synced.status === "succeeded") {
-    await applyCreditsIfNeededByPaymentId(paymentRow.id);
+    let applied = 0;
+    let resultStatus = settleStatus;
+    if (synced.verifiedForCredits && settleStatus === "succeeded") {
+      const result = await settlePayment(providerPaymentId, {
+        status: settleStatus,
+        metadata: notification.object as unknown as Record<string, unknown>,
+      });
+      applied = result.applied;
+      resultStatus = result.status;
+    }
+
+    logger.info(
+      {
+        event: "billing.webhook",
+        providerPaymentId,
+        status: resultStatus,
+        applied,
+        verifiedForCredits: synced.verifiedForCredits,
+      },
+      "Payment webhook processed",
+    );
+  } catch (err) {
+    logger.error(
+      { err, providerPaymentId, event: "billing.webhook_error" },
+      "Payment webhook processing failed",
+    );
   }
 
   res.status(200).json({ ok: true });

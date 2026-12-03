@@ -39,6 +39,39 @@ const STATUS_RU: Record<string, string> = {
   closed: "закрыт",
 };
 
+function collectClientContext(opts?: {
+  conversationId?: number | null;
+  failureCount?: number | null;
+}) {
+  const nav = typeof navigator !== "undefined" ? navigator : undefined;
+  const win = typeof window !== "undefined" ? window : undefined;
+  return {
+    route: win?.location?.pathname || "/support",
+    href: win?.location?.href || "",
+    sessionId: getSessionId(),
+    conversationId: opts?.conversationId ?? null,
+    failureCount: opts?.failureCount ?? null,
+    userAgent: nav?.userAgent || "",
+    language: nav?.language || "",
+    platform: nav?.platform || "",
+    timezone: (() => {
+      try {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
+      } catch {
+        return "";
+      }
+    })(),
+    viewport:
+      win != null
+        ? `${win.innerWidth}x${win.innerHeight}${win.devicePixelRatio ? `@${win.devicePixelRatio}` : ""}`
+        : "",
+  };
+}
+
+function isInternalTechNote(message: SupportMessage): boolean {
+  return message.role === "system" && message.content.startsWith("Техконтекст:");
+}
+
 export default function SupportPage() {
   const [, setLocation] = useLocation();
   const [tickets, setTickets] = useState<TicketListItem[]>([]);
@@ -54,6 +87,26 @@ export default function SupportPage() {
   const [expectedBehavior, setExpectedBehavior] = useState("");
   const [screenshotUrl, setScreenshotUrl] = useState("");
   const [reply, setReply] = useState("");
+  const [conversationIdHint, setConversationIdHint] = useState<number | null>(null);
+  const [failureCountHint, setFailureCountHint] = useState<number | null>(null);
+
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const conv = params.get("conversationId");
+      if (conv) {
+        const n = Number(conv);
+        if (Number.isFinite(n)) setConversationIdHint(n);
+      }
+      const fails = params.get("failureCount");
+      if (fails) {
+        const n = Number(fails);
+        if (Number.isFinite(n)) setFailureCountHint(n);
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
 
   const loadTickets = useCallback(async () => {
     setLoading(true);
@@ -113,6 +166,11 @@ export default function SupportPage() {
           expectedBehavior: expectedBehavior.trim() || undefined,
           screenshotUrl: screenshotUrl.trim() || undefined,
           sessionId: getSessionId(),
+          conversationId: conversationIdHint ?? undefined,
+          clientContext: collectClientContext({
+            conversationId: conversationIdHint,
+            failureCount: failureCountHint,
+          }),
         }),
       });
       if (!res.ok && res.status !== 202) throw new Error("Не удалось создать обращение");
@@ -197,7 +255,10 @@ export default function SupportPage() {
         {activeId == null ? (
           <div className="space-y-6 max-w-lg mx-auto">
             <form onSubmit={createTicket} className="space-y-3 rounded-2xl border border-border/50 bg-white/[0.02] p-4">
-              <p className="text-sm font-medium">Новое обращение</p>
+              <p className="text-sm font-medium">Сообщить о проблеме</p>
+              <p className="text-xs text-muted-foreground">
+                Техданные (устройство, страница, сессия) приложатся автоматически — достаточно описать, что произошло.
+              </p>
               <label className="block space-y-1.5">
                 <span className="text-xs text-muted-foreground">Что случилось</span>
                 <textarea
@@ -234,7 +295,7 @@ export default function SupportPage() {
                 className="w-full rounded-xl bg-primary py-2.5 text-sm font-semibold text-primary-foreground disabled:opacity-50 touch-manipulation inline-flex items-center justify-center gap-2"
               >
                 {creating ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-                Отправить в поддержку
+                Сообщить о проблеме
               </button>
             </form>
 
@@ -282,7 +343,7 @@ export default function SupportPage() {
             )}
 
             <div className="flex-1 space-y-2">
-              {messages.map((m) => {
+              {messages.filter((m) => !isInternalTechNote(m)).map((m) => {
                 const isUser = m.role === "user";
                 const isOwner = m.role === "owner";
                 return (

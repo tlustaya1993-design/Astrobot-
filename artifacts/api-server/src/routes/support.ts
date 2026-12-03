@@ -1,12 +1,36 @@
 import { Router } from "express";
+import multer from "multer";
 import { and, asc, desc, eq } from "drizzle-orm";
 import { db, supportMessages, supportTickets } from "@workspace/db";
-import { sendTelegramAlert } from "../lib/telegram-alert.js";
+import { sendTelegramAlert, sendN8nSupportRequest } from "../lib/telegram-alert.js";
+import { uploadScreenshotToR2, isR2Configured, describeR2Config } from "../lib/r2-upload.js";
 import { logger } from "../lib/logger.js";
+import { buildSupportIntakePayload, deliverTicketIntakeWithRetry } from "../lib/support-n8n-intake.js";
+import {
+  attemptTicketIntakeDelivery,
+  enqueueIntakeRetry,
+  markIntakeDelivered,
+} from "../lib/support-intake-queue.js";
 
 const router = Router();
 
-const N8N_WEBHOOK_URL = process.env.N8N_WEBHOOK_URL?.trim() || "";
+const ALLOWED_SCREENSHOT_MIME = new Set(["image/jpeg", "image/png", "image/webp"]);
+const MAX_SCREENSHOT_BYTES = 8 * 1024 * 1024;
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: MAX_SCREENSHOT_BYTES, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    if (ALLOWED_SCREENSHOT_MIME.has(file.mimetype)) cb(null, true);
+    else cb(new Error("unsupported_file_type"));
+  },
+});
+
+const AUTO_REPLY_TEXT =
+  "Получили ваше обращение. Звездочёт уже смотрит — обычно около 5 минут. Можно дополнять переписку ниже.";
+
+const INTAKE_PENDING_USER_NOTE =
+  "Обращение сохранено, но до службы поддержки пока не дошло. Мы автоматически повторим доставку; можете дополнить сообщение ниже.";
+
 const SUPPORT_BRIDGE_SECRET = process.env.SUPPORT_BRIDGE_SECRET?.trim() || "";
 const SUPPORT_N8N_NOTIFY_URL = process.env.SUPPORT_N8N_NOTIFY_URL?.trim() || "";
 // Prefer Support-specific owner chat; TELEGRAM_ADMIN_CHAT_ID may point at a different ops chat.
@@ -75,62 +99,111 @@ async function notifyN8nOwner(
   }
 }
 
-type N8nIntakeResult =
-  | { ok: true; ticket_id?: number; public_id?: string }
-  | { ok: false; reason: "url_unset" | "http_error" | "invalid_response" | "network_error" };
-
-async function forwardTicketToN8n(
-  payload: Record<string, unknown>,
-): Promise<N8nIntakeResult> {
-  if (!N8N_WEBHOOK_URL) return { ok: false, reason: "url_unset" };
-  try {
-    const res = await fetch(N8N_WEBHOOK_URL, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      logger.warn({ status: res.status, body }, "n8n ticket intake failed");
-      return { ok: false, reason: "http_error" };
-    }
-    const data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
-    if (!data) return { ok: false, reason: "invalid_response" };
-    const ticketId = Number(data.ticket_id ?? data.id);
-    return {
-      ok: true,
-      ticket_id: Number.isFinite(ticketId) ? ticketId : undefined,
-      public_id: typeof data.public_id === "string" ? data.public_id : undefined,
-    };
-  } catch (err) {
-    logger.warn({ err }, "n8n ticket intake error");
-    return { ok: false, reason: "network_error" };
-  }
+function isIntakePending(ticket: { intakeDeliveredAt: Date | null }): boolean {
+  return ticket.intakeDeliveredAt == null;
 }
 
-router.post("/urgent", async (req, res) => {
-  const { sessionId, conversationId, failureCount } = req.body as {
-    sessionId?: string;
-    conversationId?: number;
-    failureCount?: number;
+function coerceConversationId(raw: unknown): number | undefined {
+  if (raw == null || raw === "") return undefined;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function formatClientContext(raw: unknown): string | null {
+  if (!raw || typeof raw !== "object") return null;
+  const ctx = raw as Record<string, unknown>;
+  const lines: string[] = [];
+  const push = (label: string, value: unknown) => {
+    if (value == null || value === "") return;
+    lines.push(`${label}: ${String(value)}`);
   };
+  push("route", ctx.route);
+  push("href", ctx.href);
+  push("sessionId", ctx.sessionId);
+  push("conversationId", ctx.conversationId);
+  push("failureCount", ctx.failureCount);
+  push("userAgent", ctx.userAgent);
+  push("language", ctx.language);
+  push("timezone", ctx.timezone);
+  push("viewport", ctx.viewport);
+  push("platform", ctx.platform);
+  return lines.length ? lines.join("\n") : null;
+}
 
-  try {
-    await sendTelegramAlert(
-      "Пользователь запросил поддержку",
-      `${failureCount ?? "?"} ошибок подряд — нажала кнопку «Срочный запрос в поддержку»`,
-      {
-        sessionId,
-        conversationId,
-        endpoint: "POST /api/support/urgent",
-        userSaw: "Кнопка «Срочный запрос в поддержку» — несколько ошибок подряд",
-      },
-    );
-  } catch (err) {
-    logger.warn({ err }, "Failed to send urgent support alert");
-  }
+/**
+ * POST /api/support/urgent — legacy/chat CTA.
+ * multipart (text + screenshot) или JSON { failureCount }.
+ */
+router.post("/urgent", (req, res) => {
+  upload.single("screenshot")(req, res, async (uploadErr) => {
+    if (uploadErr) {
+      const message =
+        uploadErr instanceof Error && uploadErr.message === "unsupported_file_type"
+          ? "Поддерживаются только изображения JPG, PNG или WEBP."
+          : "Не удалось обработать вложение. Попробуйте файл меньшего размера.";
+      res.status(400).json({ ok: false, error: message });
+      return;
+    }
 
-  res.json({ ok: true });
+    const body = (req.body ?? {}) as {
+      text?: string;
+      sessionId?: string;
+      conversationId?: unknown;
+      failureCount?: number;
+    };
+
+    const text = typeof body.text === "string" ? body.text.trim() : "";
+    const sessionId =
+      req.sessionId ?? (typeof body.sessionId === "string" ? body.sessionId : undefined);
+    const conversationId = coerceConversationId(body.conversationId);
+    const email = req.authEmail;
+
+    let screenshotUrl: string | null = null;
+    if (req.file) {
+      if (isR2Configured()) {
+        try {
+          const uploaded = await uploadScreenshotToR2(req.file.buffer, req.file.mimetype);
+          screenshotUrl = uploaded.url;
+        } catch (err) {
+          logger.warn({ err }, "Failed to upload support screenshot to R2");
+        }
+      } else {
+        logger.warn(
+          { vars: describeR2Config() },
+          "Support screenshot received but R2 is not configured — skipping upload",
+        );
+      }
+    }
+
+    await sendN8nSupportRequest({
+      text: text || "(без описания)",
+      screenshotUrl,
+      sessionId,
+      conversationId,
+      email,
+    });
+
+    try {
+      await sendTelegramAlert(
+        text ? "Обращение в поддержку" : "Пользователь запросил поддержку",
+        text || `${body.failureCount ?? "?"} ошибок подряд — кнопка поддержки`,
+        {
+          sessionId,
+          conversationId,
+          email,
+          endpoint: "POST /api/support/urgent",
+          userSaw: text
+            ? "Форма «Обратиться в поддержку»"
+            : "Кнопка «Срочный запрос в поддержку» — несколько ошибок подряд",
+          extra: screenshotUrl ? `Скриншот: ${screenshotUrl}` : undefined,
+        },
+      );
+    } catch (err) {
+      logger.warn({ err }, "Failed to send urgent support alert");
+    }
+
+    res.json({ ok: true, screenshotUrl });
+  });
 });
 
 router.get("/tickets", async (req, res) => {
@@ -205,6 +278,8 @@ router.post("/tickets", async (req, res) => {
       screenshot_url?: string;
       conversationId?: number;
       conversation_id?: number;
+      clientContext?: unknown;
+      client_context?: unknown;
     };
 
     const description = String(body.description || "").trim();
@@ -219,6 +294,8 @@ router.post("/tickets", async (req, res) => {
       conversationIdRaw != null && Number.isFinite(Number(conversationIdRaw))
         ? Number(conversationIdRaw)
         : null;
+    const clientContextRaw = body.clientContext ?? body.client_context;
+    const clientContextText = formatClientContext(clientContextRaw);
 
     const [ticket] = await database
       .insert(supportTickets)
@@ -249,57 +326,122 @@ router.post("/tickets", async (req, res) => {
       });
     }
 
-    const n8n = await forwardTicketToN8n({
-      description,
-      expected_behavior: expectedBehavior,
-      screenshot_url: screenshotUrl,
-      session_id: sessionId,
-      conversation_id: conversationId != null ? String(conversationId) : "",
-      source: "astrobot_app",
-      external_ref: ticket.publicId,
-      app_ticket_id: ticket.id,
-    });
-
-    if (n8n.ok) {
-      if (n8n.ticket_id || n8n.public_id) {
-        await database
-          .update(supportTickets)
-          .set({
-            n8nTicketId: n8n.ticket_id ?? null,
-            n8nPublicId: n8n.public_id ?? null,
-            updatedAt: new Date(),
-          })
-          .where(eq(supportTickets.id, ticket.id));
-        ticket.n8nTicketId = n8n.ticket_id ?? null;
-        ticket.n8nPublicId = n8n.public_id ?? null;
-      }
-      res.status(201).json({ ticket, intakeDelivered: true });
-      return;
+    if (clientContextText) {
+      await database.insert(supportMessages).values({
+        ticketId: ticket.id,
+        role: "system",
+        content: `Техконтекст:\n${clientContextText}`,
+        source: "app",
+      });
     }
 
-    // Keep the local ticket, but do not pretend Support pipeline received it.
-    const [pending] = await database
-      .update(supportTickets)
-      .set({ status: "open", updatedAt: new Date() })
-      .where(eq(supportTickets.id, ticket.id))
-      .returning();
-    ticket.status = pending.status;
-
+    // M1: immediate user-visible auto-reply in ticket chat.
     await database.insert(supportMessages).values({
       ticketId: ticket.id,
       role: "system",
-      content:
-        "Обращение сохранено, но до службы поддержки пока не дошло. Мы повторим доставку; можете дополнить сообщение ниже.",
+      content: AUTO_REPLY_TEXT,
+      source: "system",
+    });
+
+    const firstShot = await deliverTicketIntakeWithRetry(
+      buildSupportIntakePayload({
+        description,
+        expectedBehavior,
+        screenshotUrl,
+        sessionId,
+        conversationId,
+        publicId: ticket.publicId,
+        appTicketId: ticket.id,
+        clientContext: clientContextRaw ?? null,
+      }),
+      { attempts: 3, delaysMs: [0, 250, 750] },
+    );
+
+    if (firstShot.ok) {
+      const updated = await markIntakeDelivered(ticket.id, firstShot);
+      res.status(201).json({
+        ticket: updated,
+        intakeDelivered: true,
+        autoReply: AUTO_REPLY_TEXT,
+      });
+      return;
+    }
+
+    // Durable schedule in Postgres (not in-process setTimeout).
+    const pending = await enqueueIntakeRetry(ticket.id, firstShot.reason);
+    await database.insert(supportMessages).values({
+      ticketId: ticket.id,
+      role: "system",
+      content: INTAKE_PENDING_USER_NOTE,
       source: "system",
     });
 
     res.status(202).json({
-      ticket,
+      ticket: pending,
       intakeDelivered: false,
-      intakeError: n8n.reason,
+      intakeError: firstShot.reason,
+      autoReply: AUTO_REPLY_TEXT,
+      retryScheduled: true,
+      intakeNextRetryAt: pending?.intakeNextRetryAt ?? null,
     });
   } catch (err) {
     logger.error({ err }, "POST /support/tickets failed");
+    res.status(500).json({ error: "failed" });
+  }
+});
+
+/**
+ * Re-deliver an existing ticket to n8n without creating a new local/remote ticket.
+ * Uses the same publicId as idempotency_key / external_ref.
+ */
+router.post("/tickets/:id/retry-intake", async (req, res) => {
+  try {
+    const database = requireDb();
+    const sessionId = req.sessionId;
+    if (!sessionId) return res.status(401).json({ error: "session required" });
+
+    const id = Number(req.params.id);
+    if (!Number.isFinite(id)) return res.status(400).json({ error: "invalid id" });
+
+    const [ticket] = await database
+      .select()
+      .from(supportTickets)
+      .where(and(eq(supportTickets.id, id), eq(supportTickets.sessionId, sessionId)))
+      .limit(1);
+    if (!ticket) return res.status(404).json({ error: "not found" });
+
+    if (!isIntakePending(ticket)) {
+      res.status(200).json({
+        ticket,
+        intakeDelivered: true,
+        alreadyDelivered: true,
+      });
+      return;
+    }
+
+    const { result, ticket: updated } = await attemptTicketIntakeDelivery(ticket, {
+      appendSystemNoteOnSuccess: true,
+      inlineAttempts: 3,
+    });
+
+    if (!result.ok) {
+      res.status(202).json({
+        ticket: updated,
+        intakeDelivered: false,
+        intakeError: result.reason,
+        retryScheduled: true,
+        intakeNextRetryAt: updated?.intakeNextRetryAt ?? null,
+      });
+      return;
+    }
+
+    res.status(200).json({
+      ticket: updated,
+      intakeDelivered: true,
+      alreadyDelivered: false,
+    });
+  } catch (err) {
+    logger.error({ err }, "POST /support/tickets/:id/retry-intake failed");
     res.status(500).json({ error: "failed" });
   }
 });
@@ -338,9 +480,17 @@ router.post("/tickets/:id/messages", async (req, res) => {
       .set({ updatedAt: new Date() })
       .where(eq(supportTickets.id, id));
 
+    // If intake never reached n8n, retry same idempotent payload before notify.
+    if (isIntakePending(ticket)) {
+      const { ticket: updated } = await attemptTicketIntakeDelivery(ticket, {
+        inlineAttempts: 2,
+      });
+      if (updated) Object.assign(ticket, updated);
+    }
+
     const n8nRef = ticket.n8nTicketId ? `#${ticket.n8nTicketId}` : `#app-${ticket.id}`;
     const notify = await notifyN8nOwner(
-      `[ТЕСТ] 💬 Ответ пользователя по тикету ${n8nRef}\n\n${content}`,
+      `💬 Ответ пользователя по тикету ${n8nRef}\n\n${content}`,
       ticket.n8nTicketId ?? ticket.id,
     );
 
@@ -365,7 +515,7 @@ router.post("/tickets/:id/messages", async (req, res) => {
   }
 });
 
-/** n8n → app: owner message from Telegram Need Info bridge */
+/** n8n → app: owner message from Telegram Manual (client) bridge */
 router.post("/internal/owner-message", async (req, res) => {
   if (!bridgeAuthorized(req)) return res.status(401).json({ error: "unauthorized" });
 
@@ -376,6 +526,8 @@ router.post("/internal/owner-message", async (req, res) => {
       app_ticket_id?: number;
       public_id?: string;
       content?: string;
+      /** Preferred app status while owner chats with the client. Default: manual. */
+      status?: string;
     };
     const content = String(body.content || "").trim();
     if (!content) return res.status(400).json({ error: "content required" });
@@ -432,10 +584,15 @@ router.post("/internal/owner-message", async (req, res) => {
       })
       .returning();
 
+    // Manual client chat (A2): keep status=manual, not need_info (Albert contour).
+    const rawStatus = String(body.status || "manual").trim();
+    const nextStatus =
+      rawStatus === "manual" || rawStatus === "need_info" ? rawStatus : "manual";
+
     await database
       .update(supportTickets)
       .set({
-        status: "need_info",
+        status: nextStatus,
         bridgeOpen: true,
         updatedAt: new Date(),
       })

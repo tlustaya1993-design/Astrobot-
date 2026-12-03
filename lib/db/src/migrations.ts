@@ -80,14 +80,48 @@ async function applySchemaPatches(pool: Pool): Promise<void> {
   `);
   await pool.query(`ALTER TABLE payments ADD COLUMN IF NOT EXISTS metadata jsonb`);
 
-  await pool.query(`CREATE TABLE IF NOT EXISTS ops_credit_grants (
-    grant_key text PRIMARY KEY,
-    email text NOT NULL,
-    credits integer NOT NULL,
-    note text,
+  await pool.query(`CREATE TABLE IF NOT EXISTS request_ledger (
+    id serial PRIMARY KEY,
+    session_id text NOT NULL,
     user_id integer,
-    applied_at timestamptz NOT NULL DEFAULT now()
+    type text NOT NULL,
+    amount integer NOT NULL,
+    idempotency_key text NOT NULL UNIQUE,
+    ref_type text,
+    ref_id text,
+    metadata jsonb,
+    created_at timestamptz NOT NULL DEFAULT now()
   )`);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_messages_conversation_created
+    ON messages (conversation_id, created_at)
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_conversations_session_created
+    ON conversations (session_id, created_at DESC)
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_payments_session_created
+    ON payments (session_id, created_at DESC)
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_request_ledger_session_created
+    ON request_ledger (session_id, created_at DESC)
+  `);
+
+  await pool.query(`
+    DO $$ BEGIN
+      ALTER TABLE users ADD CONSTRAINT users_requests_balance_nonneg CHECK (requests_balance >= 0);
+    EXCEPTION WHEN duplicate_object THEN NULL;
+    END $$
+  `);
+  await pool.query(`
+    DO $$ BEGIN
+      ALTER TABLE users ADD CONSTRAINT users_requests_used_nonneg CHECK (requests_used >= 0);
+    EXCEPTION WHEN duplicate_object THEN NULL;
+    END $$
+  `);
 
   await pool.query(`CREATE EXTENSION IF NOT EXISTS pgcrypto`);
 
@@ -123,6 +157,25 @@ async function applySchemaPatches(pool: Pool): Promise<void> {
   )`);
   await pool.query(
     `CREATE INDEX IF NOT EXISTS support_messages_ticket_id_idx ON support_messages (ticket_id)`,
+  );
+
+  // Durable intake retry queue (survives Railway restarts).
+  await pool.query(
+    `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS intake_delivered_at timestamptz`,
+  );
+  await pool.query(
+    `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS intake_attempts integer NOT NULL DEFAULT 0`,
+  );
+  await pool.query(
+    `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS intake_next_retry_at timestamptz`,
+  );
+  await pool.query(
+    `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS intake_last_error text`,
+  );
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS support_tickets_intake_retry_idx
+     ON support_tickets (intake_next_retry_at)
+     WHERE intake_delivered_at IS NULL AND intake_next_retry_at IS NOT NULL`,
   );
 }
 
