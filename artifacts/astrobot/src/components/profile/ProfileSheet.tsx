@@ -477,12 +477,18 @@ export default function ProfileSheet({
                     type="button"
                     onClick={() => {
                       onClose();
-                      setLocation("/support");
+                      const q =
+                        conversationId != null ? `?conversationId=${conversationId}` : "";
+                      setLocation(`/support${q}`);
                     }}
-                    className="flex w-full items-center justify-center gap-2 rounded-xl border border-border/50 bg-white/[0.02] py-2.5 text-sm font-medium text-foreground transition-all hover:bg-white/[0.05]"
+                    className="flex w-full items-center gap-3 rounded-xl border border-border/50 bg-white/[0.03] px-3.5 py-2.5 text-left transition-all hover:border-primary/35 hover:bg-white/[0.06]"
                   >
-                    <LifeBuoy className="h-4 w-4 text-primary" />
-                    Поддержка
+                    <LifeBuoy className="h-4 w-4 text-primary shrink-0" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-sm font-medium text-foreground">Служба поддержки</span>
+                      <span className="block text-[11px] text-muted-foreground">Проблема или вопрос по приложению</span>
+                    </span>
+                    <span className="text-xs text-muted-foreground shrink-0">→</span>
                   </button>
                   </div>
 
@@ -580,24 +586,6 @@ export default function ProfileSheet({
                     <div className="flex-1 text-left">
                       <p className="text-sm font-medium">Моя память</p>
                       <p className="text-xs text-muted-foreground">Что AstroBot помнит о тебе</p>
-                    </div>
-                    <span className="text-xs text-muted-foreground">→</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onClose();
-                      const q =
-                        conversationId != null ? `?conversationId=${conversationId}` : "";
-                      setLocation(`/support${q}`);
-                    }}
-                    className="w-full flex items-center gap-3 py-3 px-4 rounded-2xl border border-border/40 hover:border-primary/30 hover:bg-white/5 transition"
-                  >
-                    <LifeBuoy className="w-4 h-4 text-primary shrink-0" />
-                    <div className="flex-1 text-left">
-                      <p className="text-sm font-medium">Служба поддержки</p>
-                      <p className="text-xs text-muted-foreground">Сообщить о проблеме или задать вопрос</p>
                     </div>
                     <span className="text-xs text-muted-foreground">→</span>
                   </button>
