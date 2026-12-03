@@ -25,7 +25,8 @@ export default function AuthCallback() {
 
     if (error) {
       const message = safeDecode(error);
-      setLocation(`/chat?authError=${encodeURIComponent(message)}`, { replace: true });
+      // Hard navigation so query survives SPA routing edge cases; Chat shows the toast.
+      window.location.replace(`/chat?authError=${encodeURIComponent(message)}`);
       return;
     }
 
@@ -41,7 +42,9 @@ export default function AuthCallback() {
       return;
     }
 
-    setLocation('/chat?authError=' + encodeURIComponent('Не удалось завершить авторизацию'), { replace: true });
+    window.location.replace(
+      `/chat?authError=${encodeURIComponent('Не удалось завершить авторизацию')}`,
+    );
   }, [login, setLocation]);
 
   return (

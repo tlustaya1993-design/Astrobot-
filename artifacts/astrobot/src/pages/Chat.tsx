@@ -718,6 +718,30 @@ export default function Chat() {
     dismissNotice = notice.dismiss;
   }, [logout]);
 
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const authError = params.get('authError');
+    if (!authError) return;
+
+    params.delete('authError');
+    const qs = params.toString();
+    const path = window.location.pathname;
+    window.history.replaceState({}, '', qs ? `${path}?${qs}` : path);
+
+    let message = authError;
+    try {
+      message = decodeURIComponent(authError);
+    } catch {
+      /* keep raw */
+    }
+
+    toast({
+      title: 'Вход не удался',
+      description: message,
+      variant: 'destructive',
+    });
+  }, []);
+
   const dismissPostPaymentNudge = () => {
     try {
       sessionStorage.removeItem(POST_PAYMENT_REGISTER_NUDGE_KEY);

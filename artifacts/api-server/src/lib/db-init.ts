@@ -133,9 +133,26 @@ export function startDbInitInBackground(
             );
             void sendTelegramAlert(
               "Пустая production БД",
-              "После старта users=0 и payments=0. Если это не самый первый запуск — восстановите бэкап (см. docs/BACKUP_RESTORE.md), не продолжайте на пустой базе.",
+              "После старта users=0 и payments=0. Пробую авто-restore из object storage, если включён.",
               { endpoint: "db-init", extra: "ALERT_ON_EMPTY_DB" },
             );
+
+            try {
+              const {
+                autoRestoreEnabled,
+                restoreLatestLogicalBackup,
+              } = await import("./logical-backup-restore.js");
+              if (autoRestoreEnabled()) {
+                const restored = await restoreLatestLogicalBackup(pool);
+                if (restored.ok) {
+                  logger.info({ restored }, "Auto-restored production DB from logical backup");
+                } else {
+                  logger.error({ restored }, "Auto-restore skipped or failed");
+                }
+              }
+            } catch (restoreErr) {
+              logger.error({ err: restoreErr }, "Auto-restore threw");
+            }
           }
         } catch (countErr) {
           logger.warn({ err: countErr }, "Failed to count users for empty-DB check");
