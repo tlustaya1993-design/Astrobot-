@@ -47,7 +47,11 @@ export async function markIntakeDelivered(
   const [updated] = await database
     .update(supportTickets)
     .set({
-      status: existing.status === "open" ? "analyzing" : existing.status,
+      // FIX ticket-41: n8n immediately moves ticket to "awaiting_owner" after intake,
+      // so sync local status accordingly.
+      status: existing.status === "open" || existing.status === "analyzing" 
+        ? "awaiting_owner" 
+        : existing.status,
       n8nTicketId: n8n.ticket_id ?? existing.n8nTicketId,
       n8nPublicId: n8n.public_id ?? existing.n8nPublicId,
       intakeDeliveredAt: existing.intakeDeliveredAt ?? new Date(),
