@@ -655,5 +655,25 @@ router.post("/backup/run", async (req, res) => {
   res.status(result.ok ? 200 : 500).json(result);
 });
 
+/**
+ * Restore latest object-storage backup into current DATABASE_URL.
+ * Requires confirm=RESTORE body field.
+ */
+router.post("/backup/restore-latest", async (req, res) => {
+  if (!(await requireAdmin(req, res))) return;
+  if (!pool) {
+    res.status(503).json({ error: "База данных не настроена" });
+    return;
+  }
+  const confirm = String((req.body as { confirm?: string } | undefined)?.confirm || "");
+  if (confirm !== "RESTORE") {
+    res.status(400).json({ error: "Передайте { confirm: \"RESTORE\" }" });
+    return;
+  }
+  const { restoreLatestLogicalBackup } = await import("../lib/logical-backup-restore.js");
+  const result = await restoreLatestLogicalBackup(pool);
+  res.status(result.ok ? 200 : 500).json(result);
+});
+
 export default router;
 
