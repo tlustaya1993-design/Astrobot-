@@ -8,6 +8,9 @@ export const LOGICAL_BACKUP_TABLES = [
   "messages",
   "user_memories",
   "payments",
+  "request_ledger",
+  "support_tickets",
+  "support_messages",
 ] as const;
 
 export type LogicalBackupPayload = {

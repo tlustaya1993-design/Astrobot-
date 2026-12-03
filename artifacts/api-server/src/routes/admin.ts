@@ -636,5 +636,24 @@ router.get("/backup/download", async (req, res) => {
   }
 });
 
+/** Scheduler status (daily offsite R2 backups). */
+router.get("/backup/status", async (req, res) => {
+  if (!(await requireAdmin(req, res))) return;
+  const { getLogicalBackupSchedulerStatus } = await import("../lib/logical-backup-scheduler.js");
+  res.json(getLogicalBackupSchedulerStatus());
+});
+
+/** Force one logical backup upload to R2 now. */
+router.post("/backup/run", async (req, res) => {
+  if (!(await requireAdmin(req, res))) return;
+  if (!pool) {
+    res.status(503).json({ error: "База данных не настроена" });
+    return;
+  }
+  const { runLogicalBackupOnce } = await import("../lib/logical-backup-scheduler.js");
+  const result = await runLogicalBackupOnce(pool);
+  res.status(result.ok ? 200 : 500).json(result);
+});
+
 export default router;
 
