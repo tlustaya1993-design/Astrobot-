@@ -16,10 +16,19 @@ let lastErrorAt: string | null = null;
 let lastErrorMessage: string | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
 
+type BackupStorage = {
+  endpoint: string;
+  bucket: string;
+  region: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  label: string;
+};
+
 function backupsEnabled(): boolean {
   const raw = process.env.LOGICAL_BACKUP_ENABLED?.trim().toLowerCase();
   if (raw === "0" || raw === "false" || raw === "off") return false;
-  // Default on in production when R2 is configured.
+  // Default on in production when object storage is configured.
   if (process.env.NODE_ENV === "production") return true;
   return raw === "1" || raw === "true" || raw === "on";
 }
@@ -30,13 +39,61 @@ function intervalMs(): number {
   return DAY_MS;
 }
 
-function r2Client(): S3Client {
-  return new S3Client({
-    region: "auto",
-    endpoint: process.env.CLOUDFLARE_ENDPOINT!.trim(),
-    credentials: {
+function resolveBackupStorage(): BackupStorage | null {
+  const backupEndpoint = process.env.BACKUP_S3_ENDPOINT?.trim();
+  const backupBucket = process.env.BACKUP_S3_BUCKET?.trim();
+  const backupKey = process.env.BACKUP_S3_ACCESS_KEY_ID?.trim();
+  const backupSecret = process.env.BACKUP_S3_SECRET_ACCESS_KEY?.trim();
+  const backupRegion = process.env.BACKUP_S3_REGION?.trim() || "auto";
+  if (backupEndpoint && backupBucket && backupKey && backupSecret) {
+    return {
+      endpoint: backupEndpoint,
+      bucket: backupBucket,
+      region: backupRegion,
+      accessKeyId: backupKey,
+      secretAccessKey: backupSecret,
+      label: "BACKUP_S3",
+    };
+  }
+
+  if (isR2Configured()) {
+    return {
+      endpoint: process.env.CLOUDFLARE_ENDPOINT!.trim(),
+      bucket: process.env.CLOUDFLARE_BUCKET_NAME!.trim(),
+      region: "auto",
       accessKeyId: process.env.CLOUDFLARE_ACCESS_KEY_ID!.trim(),
       secretAccessKey: process.env.CLOUDFLARE_SECRET_ACCESS_KEY!.trim(),
+      label: "CLOUDFLARE_R2",
+    };
+  }
+
+  return null;
+}
+
+function describeBackupStorage(): string {
+  const s = resolveBackupStorage();
+  if (!s) {
+    const backupBits = [
+      process.env.BACKUP_S3_ENDPOINT?.trim() ? "BACKUP_S3_ENDPOINT=set" : "BACKUP_S3_ENDPOINT=MISSING",
+      process.env.BACKUP_S3_BUCKET?.trim() ? "BACKUP_S3_BUCKET=set" : "BACKUP_S3_BUCKET=MISSING",
+      process.env.BACKUP_S3_ACCESS_KEY_ID?.trim() ? "BACKUP_S3_ACCESS_KEY_ID=set" : "BACKUP_S3_ACCESS_KEY_ID=MISSING",
+      process.env.BACKUP_S3_SECRET_ACCESS_KEY?.trim()
+        ? "BACKUP_S3_SECRET_ACCESS_KEY=set"
+        : "BACKUP_S3_SECRET_ACCESS_KEY=MISSING",
+    ].join(", ");
+    return `${backupBits}; R2(${describeR2Config()})`;
+  }
+  return `${s.label}: endpoint=set, bucket=set, region=${s.region}`;
+}
+
+function storageClient(storage: BackupStorage): S3Client {
+  return new S3Client({
+    region: storage.region,
+    endpoint: storage.endpoint,
+    forcePathStyle: true,
+    credentials: {
+      accessKeyId: storage.accessKeyId,
+      secretAccessKey: storage.secretAccessKey,
     },
   });
 }
@@ -46,9 +103,13 @@ function stamp(): string {
 }
 
 export function getLogicalBackupSchedulerStatus() {
+  const storage = resolveBackupStorage();
   return {
     started,
     enabled: backupsEnabled(),
+    storageConfigured: Boolean(storage),
+    storageLabel: storage?.label ?? null,
+    storageDiag: describeBackupStorage(),
     r2Configured: isR2Configured(),
     intervalMs: intervalMs(),
     lastSuccessAt,
@@ -65,8 +126,9 @@ export async function runLogicalBackupOnce(db: Pool = pool): Promise<{
   counts?: Record<string, number>;
   error?: string;
 }> {
-  if (!isR2Configured()) {
-    return { ok: false, error: `R2 not configured (${describeR2Config()})` };
+  const storage = resolveBackupStorage();
+  if (!storage) {
+    return { ok: false, error: `Object storage not configured (${describeBackupStorage()})` };
   }
   if (running) {
     return { ok: false, error: "backup already running" };
@@ -77,11 +139,10 @@ export async function runLogicalBackupOnce(db: Pool = pool): Promise<{
     const payload = await createLogicalBackupPayload(db);
     const body = gzipLogicalBackup(payload);
     const key = `backups/astrobot-backup-${stamp()}.json.gz`;
-    const bucket = process.env.CLOUDFLARE_BUCKET_NAME!.trim();
 
-    await r2Client().send(
+    await storageClient(storage).send(
       new PutObjectCommand({
-        Bucket: bucket,
+        Bucket: storage.bucket,
         Key: key,
         Body: body,
         ContentType: "application/gzip",
@@ -97,8 +158,8 @@ export async function runLogicalBackupOnce(db: Pool = pool): Promise<{
     lastErrorMessage = null;
 
     logger.info(
-      { key, bytes: body.byteLength, counts: payload.counts },
-      "Logical DB backup uploaded to R2",
+      { key, bytes: body.byteLength, counts: payload.counts, storage: storage.label },
+      "Logical DB backup uploaded to object storage",
     );
 
     if (process.env.NODE_ENV === "production") {
@@ -107,7 +168,7 @@ export async function runLogicalBackupOnce(db: Pool = pool): Promise<{
         .join(", ");
       void sendTelegramAlert(
         "Бэкап БД готов",
-        `Файл: ${key}\nРазмер: ${body.byteLength} байт\n${summary}`,
+        `Хранилище: ${storage.label}\nФайл: ${key}\nРазмер: ${body.byteLength} байт\n${summary}`,
         { endpoint: "logical-backup", extra: key },
       );
     }
@@ -132,8 +193,8 @@ export async function runLogicalBackupOnce(db: Pool = pool): Promise<{
 }
 
 /**
- * Starts a daily offsite logical backup to Cloudflare R2.
- * Safe to call once; no-ops if disabled or R2 missing.
+ * Starts a daily offsite logical backup to S3-compatible storage (Railway bucket or R2).
+ * Safe to call once; no-ops if disabled or storage missing.
  */
 export function startLogicalBackupScheduler(): void {
   if (started) return;
@@ -143,16 +204,17 @@ export function startLogicalBackupScheduler(): void {
     logger.info("Logical backup scheduler disabled");
     return;
   }
-  if (!isR2Configured()) {
+  const storage = resolveBackupStorage();
+  if (!storage) {
     logger.warn(
-      { r2: describeR2Config() },
-      "Logical backup scheduler skipped: R2 not configured",
+      { storage: describeBackupStorage() },
+      "Logical backup scheduler skipped: object storage not configured",
     );
     return;
   }
 
   const every = intervalMs();
-  logger.info({ everyMs: every }, "Logical backup scheduler started");
+  logger.info({ everyMs: every, storage: storage.label }, "Logical backup scheduler started");
 
   // First run shortly after boot so a fresh deploy creates a backup today.
   setTimeout(() => {
