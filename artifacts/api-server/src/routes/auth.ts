@@ -94,6 +94,27 @@ async function exchangeYandexCode(code: string, redirectUri: string): Promise<st
   return tokenPayload.access_token;
 }
 
+function sanitizeOAuthErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : "Ошибка входа через Яндекс";
+  if (/не вернул email/i.test(raw)) {
+    return "Яндекс не передал email. Разрешите доступ к почте на экране Яндекса и попробуйте снова.";
+  }
+  if (/state|jwt|expired|неверный state/i.test(raw)) {
+    return "Сессия входа устарела. Нажмите «Войти через Яндекс» ещё раз.";
+  }
+  if (/Yandex OAuth не настроен|CLIENT_ID|CLIENT_SECRET/i.test(raw)) {
+    return "Вход через Яндекс временно недоступен. Войдите по email или напишите в поддержку.";
+  }
+  if (/обменять код|access_token|токен/i.test(raw)) {
+    return "Яндекс не подтвердил вход. Попробуйте ещё раз через минуту.";
+  }
+  if (/профиль Yandex/i.test(raw)) {
+    return "Не удалось получить профиль Яндекса. Попробуйте ещё раз.";
+  }
+  // Keep redirect URLs short — never leak provider response bodies.
+  return "Не удалось войти через Яндекс. Попробуйте ещё раз или войдите по email.";
+}
+
 async function fetchYandexProfile(accessToken: string): Promise<{ email: string; name: string | null }> {
   const profileRes = await fetch(YANDEX_USERINFO_URL, {
     headers: { Authorization: `OAuth ${accessToken}` },
@@ -339,6 +360,9 @@ router.get("/yandex/start", async (req, res) => {
   authorizeUrl.searchParams.set("client_id", clientId);
   authorizeUrl.searchParams.set("redirect_uri", redirectUri);
   authorizeUrl.searchParams.set("state", state);
+  // Email is required for our account model; without this scope Yandex often
+  // returns a profile with no default_email and login fails silently in UI.
+  authorizeUrl.searchParams.set("scope", "login:info,login:email");
 
   res.redirect(authorizeUrl.toString());
 });
@@ -390,8 +414,7 @@ router.get("/yandex/callback", async (req, res) => {
     res.redirect(frontendCallback.toString());
   } catch (error) {
     logger.error({ err: error }, "Yandex OAuth callback failed");
-    const message = error instanceof Error ? error.message : "Ошибка входа через Яндекс";
-    appendErrorAndRedirect(message);
+    appendErrorAndRedirect(sanitizeOAuthErrorMessage(error));
   }
 });
 

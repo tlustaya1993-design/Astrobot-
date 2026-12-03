@@ -47,6 +47,7 @@ import {
   type MessageChargeCommit,
 } from "../../lib/billing-ledger.js";
 import { parseAvatarJson } from "../../lib/avatar-config.js";
+import { parseMemoryFactsFromLlm } from "../../lib/memory-extract.js";
 
 const router: IRouter = Router();
 const CHAT_RESPONSE_TEMPERATURE = 0.2;
@@ -880,15 +881,18 @@ async function updateConversationDialogState(
 // ── Memory extraction ────────────────────────────────────────────────────────
 
 async function extractAndSaveMemories(sessionId: string, userMsg: string, assistantMsg: string) {
+  if (!hasAnthropicProvider()) return;
+
   try {
     const response = await anthropic.messages.create({
       model: ANTHROPIC_MEMORY_MODEL,
       max_tokens: 300,
+      temperature: 0,
       system: `Ты — система извлечения фактов. Твоя задача — найти в диалоге конкретные факты о жизни пользователя, которые стоит запомнить для будущих разговоров.
 
 Ищи ТОЛЬКО: имена близких людей и их роль (муж, мама, дочь и т.д.), профессию пользователя или близких, важные жизненные обстоятельства (переезд, беременность, развод, новая работа), важные даты или события.
 
-Отвечай ТОЛЬКО в формате JSON массива строк. Если нет ничего важного — верни [].
+Отвечай ТОЛЬКО в формате JSON массива строк. Без markdown и пояснений. Если нет ничего важного — верни [].
 Максимум 3 факта. Каждый факт — одно краткое предложение (до 15 слов).
 Пример: ["Муж пользователя зовут Андрей, работает программистом", "Рассматривают переезд в Берлин"]`,
       messages: [
@@ -897,15 +901,14 @@ async function extractAndSaveMemories(sessionId: string, userMsg: string, assist
     });
 
     const text = response.content[0]?.type === "text" ? response.content[0].text.trim() : "[]";
-    const facts: string[] = JSON.parse(text);
-    if (!Array.isArray(facts) || facts.length === 0) return;
+    const facts = parseMemoryFactsFromLlm(text);
+    if (facts.length === 0) return;
 
     // Load existing memories to avoid duplicates
     const existing = await db.select().from(memoriesTable)
       .where(eq(memoriesTable.sessionId, sessionId));
 
     for (const fact of facts) {
-      if (!fact || typeof fact !== "string") continue;
       // Simple dedup: skip if very similar memory already exists
       const isDuplicate = existing.some(m =>
         m.content.toLowerCase().includes(fact.toLowerCase().slice(0, 15))
@@ -914,7 +917,9 @@ async function extractAndSaveMemories(sessionId: string, userMsg: string, assist
         await db.insert(memoriesTable).values({ sessionId, content: fact });
       }
     }
-  } catch { /* Memory extraction is non-critical, fail silently */ }
+  } catch (err) {
+    logger.warn({ err, sessionId, event: "memory.extract_failed" }, "Memory extraction failed");
+  }
 }
 
 // ── Types ────────────────────────────────────────────────────────────────────
