@@ -4,12 +4,10 @@ import { and, eq, sql } from "drizzle-orm";
 import { db, pool, paymentsTable, usersTable, conversations, messages } from "@workspace/db";
 import { hasRedis, pingRedis } from "../lib/ai-rate-limit.js";
 import { FREE_REQUESTS_LIMIT, isUnlimitedEmail } from "../lib/billing-policy.js";
-import { createYookassaRefund, YooKassaError } from "../lib/yookassa.js";
-import {
-  applyCreditsIfNeededByPaymentId,
-  syncYooKassaPaymentFromProvider,
-} from "../lib/billing-credits.js";
+import { getYookassaPayment, createYookassaRefund, YooKassaError } from "../lib/yookassa.js";
+import { syncYooKassaPaymentFromProvider } from "../lib/billing-credits.js";
 import { createLogicalBackupPayload, gzipLogicalBackup } from "../lib/logical-backup.js";
+import { settlePayment, settlePaymentByInternalId } from "../lib/settle-payment.js";
 import { safeBuildSystemPrompt } from "./openai/conversations.js";
 
 const router: IRouter = Router();
@@ -126,6 +124,32 @@ router.get("/status", async (req, res) => {
     name: "Telegram-уведомления",
     status: hasTelegram ? "ok" : "degraded",
     message: hasTelegram ? "Уведомления о сбоях приходят" : "Не настроены — сбои приходят молча",
+  });
+
+  // 6. Cloudflare R2 (скриншоты поддержки). Диагностика по каждой переменной
+  // без раскрытия секретов: только set/MISSING и длина значения.
+  const r2Vars: Record<string, string | undefined> = {
+    CLOUDFLARE_ACCESS_KEY_ID: process.env.CLOUDFLARE_ACCESS_KEY_ID,
+    CLOUDFLARE_SECRET_ACCESS_KEY: process.env.CLOUDFLARE_SECRET_ACCESS_KEY,
+    CLOUDFLARE_ENDPOINT: process.env.CLOUDFLARE_ENDPOINT,
+    CLOUDFLARE_BUCKET_NAME: process.env.CLOUDFLARE_BUCKET_NAME,
+  };
+  const r2Detail = Object.entries(r2Vars)
+    .map(([name, raw]) => {
+      const trimmed = raw?.trim() ?? "";
+      const short = name.replace("CLOUDFLARE_", "");
+      return trimmed ? `${short}=set(${trimmed.length})` : `${short}=MISSING`;
+    })
+    .join(", ");
+  const r2Missing = Object.values(r2Vars).filter((v) => !v?.trim()).length;
+  const hasR2 = r2Missing === 0;
+  checks.push({
+    id: "r2",
+    name: "Cloudflare R2 (скриншоты)",
+    status: hasR2 ? "ok" : "degraded",
+    message: hasR2
+      ? `Все переменные заданы: ${r2Detail}`
+      : `Не хватает ${r2Missing} из 4 переменных: ${r2Detail}`,
   });
 
   const hasError = checks.some((c) => c.status === "error");
@@ -410,17 +434,39 @@ router.post("/users/reconcile", async (req, res) => {
 
   let applied = 0;
   for (const payment of recentPayments) {
-    applied += await applyCreditsIfNeededByPaymentId(payment.id);
-    if ((!payment.webhookVerified || payment.status !== "succeeded") && payment.providerPaymentId) {
+    if (
+      payment.providerPaymentId &&
+      (!payment.webhookVerified || payment.status !== "succeeded")
+    ) {
       try {
-        const synced = await syncYooKassaPaymentFromProvider(payment, "admin");
-        if (synced.verifiedForCredits && synced.status === "succeeded") {
-          applied += await applyCreditsIfNeededByPaymentId(payment.id);
-        }
+        await syncYooKassaPaymentFromProvider(payment, "admin");
       } catch {
         // ignore provider sync errors; operator can retry
       }
     }
+
+    if (payment.providerPaymentId) {
+      try {
+        let status = payment.status;
+        if (status !== "succeeded") {
+          const providerPayment = await getYookassaPayment(payment.providerPaymentId);
+          if (providerPayment?.status) {
+            status = providerPayment.status;
+          }
+        }
+        applied += (
+          await settlePayment(payment.providerPaymentId, {
+            status,
+            metadata: payment.metadata,
+          })
+        ).applied;
+        continue;
+      } catch {
+        // fall through to internal id settlement
+      }
+    }
+
+    applied += (await settlePaymentByInternalId(payment.id)).applied;
   }
 
   const [updatedUser] = await db

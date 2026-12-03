@@ -147,6 +147,13 @@ export function startDbInitInBackground(
       } catch (grantErr) {
         logger.warn({ err: grantErr }, "One-time credit grants failed");
       }
+
+      try {
+        const { startSupportIntakeRetryPoller } = await import("./support-intake-queue.js");
+        startSupportIntakeRetryPoller();
+      } catch (err) {
+        logger.warn({ err }, "Failed to start support intake retry poller");
+      }
     } catch (err) {
       lastError = err;
       status = "failed";

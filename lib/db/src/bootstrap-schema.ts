@@ -32,6 +32,19 @@ export async function ensureBootstrapSchema(pool: Pool): Promise<void> {
     updated_at timestamp NOT NULL DEFAULT now()
   )`);
 
+  await pool.query(`
+    DO $$ BEGIN
+      ALTER TABLE users ADD CONSTRAINT users_requests_balance_nonneg CHECK (requests_balance >= 0);
+    EXCEPTION WHEN duplicate_object THEN NULL;
+    END $$
+  `);
+  await pool.query(`
+    DO $$ BEGIN
+      ALTER TABLE users ADD CONSTRAINT users_requests_used_nonneg CHECK (requests_used >= 0);
+    EXCEPTION WHEN duplicate_object THEN NULL;
+    END $$
+  `);
+
   await pool.query(`CREATE TABLE IF NOT EXISTS contacts (
     id serial PRIMARY KEY,
     session_id text NOT NULL,
@@ -100,14 +113,35 @@ export async function ensureBootstrapSchema(pool: Pool): Promise<void> {
     updated_at timestamptz NOT NULL DEFAULT now()
   )`);
 
-  await pool.query(`CREATE TABLE IF NOT EXISTS ops_credit_grants (
-    grant_key text PRIMARY KEY,
-    email text NOT NULL,
-    credits integer NOT NULL,
-    note text,
+  await pool.query(`CREATE TABLE IF NOT EXISTS request_ledger (
+    id serial PRIMARY KEY,
+    session_id text NOT NULL,
     user_id integer,
-    applied_at timestamptz NOT NULL DEFAULT now()
+    type text NOT NULL,
+    amount integer NOT NULL,
+    idempotency_key text NOT NULL UNIQUE,
+    ref_type text,
+    ref_id text,
+    metadata jsonb,
+    created_at timestamptz NOT NULL DEFAULT now()
   )`);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_messages_conversation_created
+    ON messages (conversation_id, created_at)
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_conversations_session_created
+    ON conversations (session_id, created_at DESC)
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_payments_session_created
+    ON payments (session_id, created_at DESC)
+  `);
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_request_ledger_session_created
+    ON request_ledger (session_id, created_at DESC)
+  `);
 
   await pool.query(`CREATE EXTENSION IF NOT EXISTS pgcrypto`);
 
@@ -123,14 +157,37 @@ export async function ensureBootstrapSchema(pool: Pool): Promise<void> {
     n8n_ticket_id integer,
     n8n_public_id text,
     bridge_open boolean NOT NULL DEFAULT false,
+    intake_delivered_at timestamptz,
+    intake_attempts integer NOT NULL DEFAULT 0,
+    intake_next_retry_at timestamptz,
+    intake_last_error text,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now()
   )`);
+  // Legacy DBs already have support_tickets without intake_* — CREATE TABLE IF NOT EXISTS
+  // is a no-op, so add columns before the partial index that references them.
+  await pool.query(
+    `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS intake_delivered_at timestamptz`,
+  );
+  await pool.query(
+    `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS intake_attempts integer NOT NULL DEFAULT 0`,
+  );
+  await pool.query(
+    `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS intake_next_retry_at timestamptz`,
+  );
+  await pool.query(
+    `ALTER TABLE support_tickets ADD COLUMN IF NOT EXISTS intake_last_error text`,
+  );
   await pool.query(
     `CREATE UNIQUE INDEX IF NOT EXISTS support_tickets_public_id_uidx ON support_tickets (public_id)`,
   );
   await pool.query(
     `CREATE INDEX IF NOT EXISTS support_tickets_session_id_idx ON support_tickets (session_id)`,
+  );
+  await pool.query(
+    `CREATE INDEX IF NOT EXISTS support_tickets_intake_retry_idx
+     ON support_tickets (intake_next_retry_at)
+     WHERE intake_delivered_at IS NULL AND intake_next_retry_at IS NOT NULL`,
   );
 
   await pool.query(`CREATE TABLE IF NOT EXISTS support_messages (
