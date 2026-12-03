@@ -154,6 +154,13 @@ export function startDbInitInBackground(
       } catch (err) {
         logger.warn({ err }, "Failed to start support intake retry poller");
       }
+
+      try {
+        const { startLogicalBackupScheduler } = await import("./logical-backup-scheduler.js");
+        startLogicalBackupScheduler();
+      } catch (err) {
+        logger.warn({ err }, "Failed to start logical backup scheduler");
+      }
     } catch (err) {
       lastError = err;
       status = "failed";

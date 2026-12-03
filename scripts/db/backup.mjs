@@ -27,6 +27,9 @@ const TABLES = [
   "messages",
   "user_memories",
   "payments",
+  "request_ledger",
+  "support_tickets",
+  "support_messages",
 ];
 
 function resolveDatabaseUrl() {
