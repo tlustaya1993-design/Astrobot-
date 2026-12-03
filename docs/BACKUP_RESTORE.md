@@ -63,15 +63,29 @@ Env для backup-скрипта:
 
 ---
 
-## 3. Расписание (cron)
+## 3. Расписание (авто на проде)
 
-Варианты:
+**Прод API** при старте включает daily logical backup → **Cloudflare R2** (`backups/astrobot-backup-*.json.gz`), если настроены `CLOUDFLARE_*`.
 
-1. **Внешний cron** (GitHub Actions scheduled / свой сервер) раз в сутки: `pnpm db:backup` + сохранение артефакта / PUT в S3.
-2. **Ручной ритуал**: раз в день скачать `GET /api/admin/backup/download` и положить в Google Drive / iCloud / S3.
-3. Railway Cron Job (если доступен на плане) с `BACKUP_DIR` на volume или `BACKUP_HTTP_PUT_URL`.
+| Переменная | Назначение |
+|------------|------------|
+| `LOGICAL_BACKUP_ENABLED` | `false` чтобы выключить; иначе в production включено при наличии R2 |
+| `LOGICAL_BACKUP_INTERVAL_MS` | Интервал (default 24h, минимум 1h) |
 
-Диск контейнера API **эфемерный** — бэкап только внутри контейнера бесполезен. Файл должен уехать **наружу**.
+Первый бэкап — ~45 секунд после старта. Успех/ошибка → Telegram admin alert.
+
+Админка:
+
+- `GET /api/admin/backup/status`
+- `POST /api/admin/backup/run` — снять бэкап в R2 сейчас
+- `GET /api/admin/backup/download` — скачать gzip себе
+
+Дополнительно:
+
+1. Внешний cron / `pnpm db:backup` + `BACKUP_HTTP_PUT_URL`
+2. Railway volume backups на сервисе Postgres (**нужен volume**; иначе snapshot’ов нет)
+
+Диск контейнера API **эфемерный** — бэкап только внутри контейнера бесполезен. Файл должен уехать **наружу** (R2).
 
 ---
 
