@@ -360,9 +360,9 @@ router.get("/yandex/start", async (req, res) => {
   authorizeUrl.searchParams.set("client_id", clientId);
   authorizeUrl.searchParams.set("redirect_uri", redirectUri);
   authorizeUrl.searchParams.set("state", state);
-  // Email is required for our account model; without this scope Yandex often
-  // returns a profile with no default_email and login fails silently in UI.
-  authorizeUrl.searchParams.set("scope", "login:info,login:email");
+  // Space-separated. A comma is one invalid token and Yandex returns invalid_scope
+  // («не удается определить список запрашиваемых доступов»).
+  authorizeUrl.searchParams.set("scope", "login:email login:info");
 
   res.redirect(authorizeUrl.toString());
 });
