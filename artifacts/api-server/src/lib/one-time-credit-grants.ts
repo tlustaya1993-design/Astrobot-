@@ -12,6 +12,12 @@ const PENDING_ONE_TIME_CREDIT_GRANTS = [
     credits: 100,
     note: "Support grant: 100 free requests",
   },
+  {
+    key: "2026-12-07-ann-merzlyakov-dev-100",
+    email: "ann-merzlyakov@yandex.ru",
+    credits: 100,
+    note: "Dev testing grant: 100 requests",
+  },
 ] as const;
 
 export async function applyOneTimeCreditGrants(pool: Pool): Promise<void> {
