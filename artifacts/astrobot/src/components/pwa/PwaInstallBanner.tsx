@@ -7,6 +7,7 @@ import {
   PWA_FIRST_AI_SUCCESS_EVENT,
   PWA_HELP_OPEN_EVENT,
   consumePwaHelpRequest,
+  setPwaHelpOpen,
   shouldShowPwaPrompt,
   recordTutorialShown,
   recordTutorialDismissed,
@@ -91,6 +92,11 @@ export default function PwaInstallBanner({ handle, blocked = false }: Props) {
   const [open, setOpen] = useState(false);
   const device = detectPwaDevice();
   const [platform, setPlatform] = useState<Platform>(() => platformFromDevice(device));
+
+  useEffect(() => {
+    setPwaHelpOpen(open);
+    return () => setPwaHelpOpen(false);
+  }, [open]);
 
   const tryShow = useCallback(() => {
     if (blocked || isStandalone() || isTestMode()) return;

@@ -30,6 +30,7 @@ import DailyForecastCard from '@/components/chat/DailyForecastCard';
 import PaywallSheet from '@/components/billing/PaywallSheet';
 import ProfileSheet from '@/components/profile/ProfileSheet';
 import PwaInstallBanner from '@/components/pwa/PwaInstallBanner';
+import { isPwaHelpOpen, subscribePwaHelpOpen } from '@/lib/pwa-hints';
 import { useAuth } from '@/context/AuthContext';
 import { toast } from '@/hooks/use-toast';
 import { getToken } from '@/lib/session';
@@ -598,14 +599,18 @@ export default function Chat() {
     }
   }, [isLoggedIn]);
 
+  const [pwaHelpOpen, setPwaHelpOpenState] = useState(false);
+  useEffect(() => subscribePwaHelpOpen(setPwaHelpOpenState), []);
+
   // Auto-start tutorial for new users (no conversationId = fresh chat screen).
-  // Defer while paywall is open; retry after registration or onboarding complete.
+  // Defer while paywall or the home-screen guide is open.
   useEffect(() => {
     if (conversationId) return;
     if (isTutorialDone()) return;
     if (tutorialActive) return;
     if (paywallState?.open) return;
     if (showPostPaymentRegisterNudge) return;
+    if (pwaHelpOpen || isPwaHelpOpen()) return;
 
     const isFresh = (() => {
       try { return sessionStorage.getItem(FRESH_ONBOARDING_KEY) === '1'; } catch { return false; }
@@ -613,11 +618,12 @@ export default function Chat() {
     const delay = isFresh ? 600 : 1400;
     const t = window.setTimeout(() => {
       if (isTutorialDone()) return;
+      if (isPwaHelpOpen()) return;
       startTutorial();
       try { sessionStorage.removeItem(FRESH_ONBOARDING_KEY); } catch { /* ignore */ }
     }, delay);
     return () => window.clearTimeout(t);
-  }, [conversationId, paywallState?.open, isLoggedIn, tutorialActive, startTutorial, showPostPaymentRegisterNudge]);
+  }, [conversationId, paywallState?.open, isLoggedIn, tutorialActive, startTutorial, showPostPaymentRegisterNudge, pwaHelpOpen]);
 
   // Tutorial: profile open on step 7 (регистрация); closed on steps 1–6
   useEffect(() => {
