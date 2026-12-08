@@ -173,28 +173,26 @@ export default function PwaInstallBanner({ handle, blocked = false }: Props) {
           </button>
 
           <div className="relative px-4 pt-5 pb-4">
-            <div className="flex gap-3 items-start pr-8">
-              <div className="flex-1 min-w-0">
-                <DialogTitle className="font-display text-lg font-bold leading-snug text-foreground text-left">
-                  Поставь меня
-                  <br />
-                  <span className="text-primary">на экран</span>
-                </DialogTitle>
-                <p className="mt-2 text-[13px] leading-relaxed text-muted-foreground">
-                  Смотри. Тогда я открываюсь сразу, как приложение: без вкладок и адресной строки.
-                  Сейчас скажу, куда нажать. Это на минуту.
-                </p>
-              </div>
+            <div className="flex items-center gap-2 pr-6">
+              <DialogTitle className="min-w-0 flex-1 font-display text-lg font-bold leading-snug text-foreground text-left">
+                Поставь меня
+                <br />
+                <span className="text-primary">на экран</span>
+              </DialogTitle>
               <img
-                src={`${import.meta.env.BASE_URL}images/pwa-prompt-bot.png`}
+                src={`${import.meta.env.BASE_URL}images/welcome-astrobot.png`}
                 alt=""
                 role="presentation"
-                width={88}
-                height={88}
-                className="shrink-0 w-[5.5rem] h-[5.5rem] object-contain object-center -mt-1"
+                width={136}
+                height={136}
+                className="h-[8.5rem] w-[8.5rem] shrink-0 object-contain object-center"
                 draggable={false}
               />
             </div>
+            <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
+              Смотри. Тогда я открываюсь сразу, как приложение: без вкладок и адресной строки.
+              Сейчас скажу, куда нажать. Это на минуту.
+            </p>
 
             <div className="mt-4 flex gap-1.5 rounded-xl bg-background/50 p-1">
               {PLATFORMS.map(item => {
