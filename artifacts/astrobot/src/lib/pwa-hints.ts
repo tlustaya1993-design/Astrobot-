@@ -39,6 +39,27 @@ export function consumePwaHelpRequest(): boolean {
   }
 }
 
+let pwaHelpOpen = false;
+const pwaHelpListeners = new Set<(open: boolean) => void>();
+
+export function setPwaHelpOpen(open: boolean): void {
+  if (pwaHelpOpen === open) return;
+  pwaHelpOpen = open;
+  pwaHelpListeners.forEach((listener) => listener(open));
+}
+
+export function isPwaHelpOpen(): boolean {
+  return pwaHelpOpen;
+}
+
+export function subscribePwaHelpOpen(listener: (open: boolean) => void): () => void {
+  pwaHelpListeners.add(listener);
+  listener(pwaHelpOpen);
+  return () => {
+    pwaHelpListeners.delete(listener);
+  };
+}
+
 function getInt(key: string): number {
   try { return parseInt(localStorage.getItem(key) ?? '0', 10) || 0; } catch { return 0; }
 }
