@@ -12,6 +12,33 @@ const KEYS = {
 /** Fired once after the first successful AI response (stream completed). */
 export const PWA_FIRST_AI_SUCCESS_EVENT = 'astrobot:pwa-first-ai-success';
 
+/** Opens the install guide on demand (profile, or after navigation back to chat). */
+export const PWA_HELP_OPEN_EVENT = 'astrobot:pwa-help-open';
+const PWA_HELP_PENDING_KEY = 'pwa_help_pending';
+
+export function requestPwaHelp(): void {
+  try {
+    sessionStorage.setItem(PWA_HELP_PENDING_KEY, '1');
+  } catch {
+    /* ignore */
+  }
+  try {
+    window.dispatchEvent(new CustomEvent(PWA_HELP_OPEN_EVENT));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function consumePwaHelpRequest(): boolean {
+  try {
+    if (sessionStorage.getItem(PWA_HELP_PENDING_KEY) !== '1') return false;
+    sessionStorage.removeItem(PWA_HELP_PENDING_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function getInt(key: string): number {
   try { return parseInt(localStorage.getItem(key) ?? '0', 10) || 0; } catch { return 0; }
 }

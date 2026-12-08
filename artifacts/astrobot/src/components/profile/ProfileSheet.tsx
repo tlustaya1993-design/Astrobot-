@@ -13,6 +13,7 @@ import {
   Users,
   GraduationCap,
   LifeBuoy,
+  Smartphone,
 } from "lucide-react";
 import { useLocation } from "wouter";
 import { useTutorial } from "@/context/TutorialContext";
@@ -30,6 +31,8 @@ import AddContactModal from "@/components/chat/AddContactModal";
 import type { Contact } from "@/components/chat/PeoplePanel";
 import { CityAutocomplete } from "@/components/ui/CityAutocomplete";
 import PaywallSheet from "@/components/billing/PaywallSheet";
+import { isStandalone } from "@/lib/pwa-detect";
+import { requestPwaHelp } from "@/lib/pwa-hints";
 
 interface UserProfile {
   name?: string | null;
@@ -490,6 +493,23 @@ export default function ProfileSheet({
                     </span>
                     <span className="text-xs text-muted-foreground shrink-0">→</span>
                   </button>
+                  {!isStandalone() ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        requestPwaHelp();
+                        onClose();
+                      }}
+                      className="flex w-full items-center gap-3 rounded-xl border border-border/50 bg-white/[0.03] px-3.5 py-2.5 text-left transition-all hover:border-primary/35 hover:bg-white/[0.06]"
+                    >
+                      <Smartphone className="h-4 w-4 text-primary shrink-0" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-sm font-medium text-foreground">Поставить меня на экран</span>
+                        <span className="block text-[11px] text-muted-foreground">Расскажу, куда нажать</span>
+                      </span>
+                      <span className="text-xs text-muted-foreground shrink-0">→</span>
+                    </button>
+                  ) : null}
                   </div>
 
                   {isLoggedIn && (
