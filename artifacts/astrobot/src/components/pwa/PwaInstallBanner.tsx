@@ -190,8 +190,7 @@ export default function PwaInstallBanner({ handle, blocked = false }: Props) {
               />
             </div>
             <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
-              Смотри. Тогда я открываюсь сразу, как приложение: без вкладок и адресной строки.
-              Сейчас скажу, куда нажать. Это на минуту.
+              Смотри. Тогда я открываюсь как приложение. Тебе будет проще обращаться ко мне тогда, когда это нужно: я всегда под рукой. Сейчас скажу, куда нажать — это на минуту.
             </p>
 
             <div className="mt-4 flex gap-1.5 rounded-xl bg-background/50 p-1">
