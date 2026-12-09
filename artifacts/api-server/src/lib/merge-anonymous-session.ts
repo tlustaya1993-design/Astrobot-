@@ -73,6 +73,10 @@ export async function mergeAnonymousSessionInto(
         tonePreferredStyle: usersTable.tonePreferredStyle,
         toneEmotionalSensitivity: usersTable.toneEmotionalSensitivity,
         toneFamiliarityLevel: usersTable.toneFamiliarityLevel,
+        consentAcceptedAt: usersTable.consentAcceptedAt,
+        consentVersion: usersTable.consentVersion,
+        consentIp: usersTable.consentIp,
+        consentUserAgent: usersTable.consentUserAgent,
       })
       .from(usersTable)
       .where(eq(usersTable.sessionId, sourceSessionId))
@@ -97,6 +101,10 @@ export async function mergeAnonymousSessionInto(
         tonePreferredStyle: usersTable.tonePreferredStyle,
         toneEmotionalSensitivity: usersTable.toneEmotionalSensitivity,
         toneFamiliarityLevel: usersTable.toneFamiliarityLevel,
+        consentAcceptedAt: usersTable.consentAcceptedAt,
+        consentVersion: usersTable.consentVersion,
+        consentIp: usersTable.consentIp,
+        consentUserAgent: usersTable.consentUserAgent,
       })
       .from(usersTable)
       .where(eq(usersTable.sessionId, destinationSessionId))
@@ -139,6 +147,10 @@ export async function mergeAnonymousSessionInto(
         toneEmotionalSensitivity:
           destination.toneEmotionalSensitivity ?? source.toneEmotionalSensitivity,
         toneFamiliarityLevel: destination.toneFamiliarityLevel ?? source.toneFamiliarityLevel,
+        consentAcceptedAt: destination.consentAcceptedAt ?? source.consentAcceptedAt,
+        consentVersion: destination.consentVersion ?? source.consentVersion,
+        consentIp: destination.consentIp ?? source.consentIp,
+        consentUserAgent: destination.consentUserAgent ?? source.consentUserAgent,
         updatedAt: new Date(),
       })
       .where(eq(usersTable.sessionId, destinationSessionId));

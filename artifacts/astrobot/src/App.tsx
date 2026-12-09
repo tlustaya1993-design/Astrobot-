@@ -13,6 +13,7 @@ import AuthCallback from "@/pages/AuthCallback";
 import BillingTestPage from "@/pages/BillingTestPage";
 import AdminPage from "@/pages/AdminPage";
 import SupportPage from "@/pages/SupportPage";
+import { ConsentDocument, OfferDocument, PrivacyDocument } from "@/pages/LegalDocumentPage";
 import { getSessionId, getAuthHeaders } from "@/lib/session";
 import { recordSessionStart } from "@/lib/pwa-hints";
 import { useVisualViewport } from "@/hooks/useVisualViewport";
@@ -73,6 +74,9 @@ function Router() {
       <Route path="/chat/:id?" component={Chat} />
       <Route path="/profile" component={ProfilePage} />
       <Route path="/support" component={SupportPage} />
+      <Route path="/offer" component={OfferDocument} />
+      <Route path="/privacy" component={PrivacyDocument} />
+      <Route path="/consent" component={ConsentDocument} />
       <Route path="/history" component={History} />
       <Route path="/admin" component={AdminPage} />
       <Route path="/auth/callback" component={AuthCallback} />

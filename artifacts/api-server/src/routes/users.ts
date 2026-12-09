@@ -1,4 +1,4 @@
-import { Router, type IRouter } from "express";
+import { Router, type IRouter, type Request } from "express";
 import { db, usersTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { normalizeAvatarConfig, parseAvatarJson } from "../lib/avatar-config.js";
@@ -6,6 +6,17 @@ import { FREE_REQUESTS_LIMIT, isUnlimitedEmail } from "../lib/billing-policy.js"
 import { logger } from "../lib/logger.js";
 
 const router: IRouter = Router();
+
+const CONSENT_VERSION = "2026-12-09";
+
+function clientIp(req: Request): string | null {
+  const forwarded = req.headers["x-forwarded-for"];
+  const raw = typeof forwarded === "string" && forwarded.trim()
+    ? forwarded.split(",")[0]?.trim()
+    : req.ip;
+  const ip = raw?.trim();
+  return ip ? ip.slice(0, 64) : null;
+}
 
 type UserRow = typeof usersTable.$inferSelect;
 
@@ -44,7 +55,7 @@ function chartSignature(slice: ReturnType<typeof pickChartSlice>) {
 }
 
 function toApiUser(row: UserRow) {
-  const { passwordHash: _, avatarJson, ...rest } = row;
+  const { passwordHash: _, avatarJson, consentIp: _ip, consentUserAgent: _ua, ...rest } = row;
   const requestsUsed = Math.max(0, rest.requestsUsed ?? 0);
   const requestsBalance = Math.max(0, rest.requestsBalance ?? 0);
   const freeRemaining = Math.max(0, FREE_REQUESTS_LIMIT - requestsUsed);
@@ -196,6 +207,70 @@ router.put("/me", async (req, res) => {
       .values({ sessionId, ...fields })
       .returning();
     res.json({ ...toApiUser(created), chartMetaChanged });
+  }
+});
+
+router.post("/consent", async (req, res) => {
+  const sessionId = req.sessionId;
+  if (!sessionId) {
+    res.status(401).json({ error: "Требуется авторизация" });
+    return;
+  }
+  const version = typeof req.body?.version === "string" ? req.body.version.trim() : "";
+  if (version !== CONSENT_VERSION) {
+    res.status(400).json({ error: "Неизвестная версия согласия" });
+    return;
+  }
+
+  const userAgentHeader = req.headers["user-agent"];
+  const userAgent = typeof userAgentHeader === "string" ? userAgentHeader.slice(0, 512) : null;
+  const ip = clientIp(req);
+  const now = new Date();
+
+  try {
+    let [user] = await db
+      .select({
+        id: usersTable.id,
+        consentVersion: usersTable.consentVersion,
+      })
+      .from(usersTable)
+      .where(eq(usersTable.sessionId, sessionId))
+      .limit(1);
+
+    if (!user) {
+      await db.insert(usersTable).values({ sessionId }).onConflictDoNothing();
+      [user] = await db
+        .select({
+          id: usersTable.id,
+          consentVersion: usersTable.consentVersion,
+        })
+        .from(usersTable)
+        .where(eq(usersTable.sessionId, sessionId))
+        .limit(1);
+    }
+
+    if (!user) {
+      res.status(500).json({ error: "Не удалось сохранить согласие" });
+      return;
+    }
+
+    if (user.consentVersion !== CONSENT_VERSION) {
+      await db
+        .update(usersTable)
+        .set({
+          consentAcceptedAt: now,
+          consentVersion: CONSENT_VERSION,
+          consentIp: ip,
+          consentUserAgent: userAgent,
+          updatedAt: now,
+        })
+        .where(eq(usersTable.sessionId, sessionId));
+    }
+
+    res.json({ ok: true, consentVersion: CONSENT_VERSION });
+  } catch (err) {
+    logger.error({ err, sessionId }, "POST /users/consent database error");
+    res.status(503).json({ error: "База данных временно недоступна. Попробуйте через минуту." });
   }
 });
 

@@ -32,6 +32,7 @@ import ProfileSheet from '@/components/profile/ProfileSheet';
 import PwaInstallBanner from '@/components/pwa/PwaInstallBanner';
 import { useAuth } from '@/context/AuthContext';
 import { toast } from '@/hooks/use-toast';
+import { ConsentCheckboxText, hasStoredConsent, recordConsent } from '@/components/legal/ConsentCheckbox';
 import { getToken } from '@/lib/session';
 import {
   getContactExtendedMode as loadContactExtendedMode,
@@ -133,7 +134,7 @@ function childPrompts(gender: Gender): QuickPrompt[] {
   return [
     { label: `Лучше узнать ${p.object}`, prompt: 'Помоги мне лучше понять моего ребенка' },
     { label: `${p.possessiveCap} таланты`, prompt: 'В чём природный талант моего ребёнка?' },
-    { label: `${p.possessiveCap} здоровье`, prompt: 'Что у ребенка по здоровью?' },
+    { label: `${p.possessiveCap} учёба`, prompt: 'Как ребёнку даётся учёба и новые навыки?' },
     { label: 'Наше общение', prompt: 'Что я могу улучшить в нашем общении?' },
     { label: `Как ${p.subject} сейчас`, prompt: 'Что сейчас происходит у ребёнка?' },
   ];
@@ -243,6 +244,8 @@ export default function Chat() {
     failureCount,
   } = useChatStream();
   const [inputValue, setInputValue] = useState('');
+  const [needsConsent, setNeedsConsent] = useState(() => !hasStoredConsent());
+  const [acceptLegal, setAcceptLegal] = useState(false);
   const [selectedContactId, setSelectedContactId] = useState<number | null>(null);
   /** Расширенный разбор по контакту: каждое сообщение = 2× запроса (см. сервер). */
   const [contactExtendedMode, setContactExtendedMode] = useState(false);
@@ -807,6 +810,24 @@ export default function Chat() {
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!inputValue.trim() || isStreaming || inputTooLong) return;
+    if (needsConsent && !acceptLegal) {
+      toast({
+        title: 'Нужно согласие',
+        description: 'Отметьте галочку под полем ввода.',
+      });
+      return;
+    }
+    if (needsConsent) {
+      const saved = await recordConsent();
+      if (!saved) {
+        toast({
+          title: 'Не удалось сохранить согласие',
+          description: 'Попробуйте ещё раз.',
+        });
+        return;
+      }
+      setNeedsConsent(false);
+    }
     trySendHaptic(lastSendHapticAtRef);
     const text = inputValue.trim();
     setInputValue('');
@@ -1439,7 +1460,7 @@ export default function Chat() {
               />
               <motion.button
                 type="submit"
-                disabled={!inputValue.trim() || isStreaming || inputTooLong}
+                disabled={!inputValue.trim() || isStreaming || inputTooLong || (needsConsent && !acceptLegal)}
                 onPointerDown={() => {
                   if (isStreaming || !inputValue.trim() || inputTooLong) return;
                   trySendHaptic(lastSendHapticAtRef);
@@ -1456,6 +1477,20 @@ export default function Chat() {
                 <Send className="w-4 h-4 ml-0.5" />
               </motion.button>
             </form>
+            {needsConsent && (
+              <label className="mt-2 flex items-start gap-2 px-2 text-left text-[11px] leading-snug text-muted-foreground">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={acceptLegal}
+                  onChange={(e) => setAcceptLegal(e.target.checked)}
+                />
+                <ConsentCheckboxText />
+              </label>
+            )}
+            <p className="px-2 pt-2 text-[11px] leading-snug text-muted-foreground/80">
+              Ответ составлен ИИ по натальной карте. Это не диагноз, не назначение и не совет врача, юриста или финансового специалиста. События и доход не гарантируются.
+            </p>
           </div>
           </div>
           {/* Nav tabs — part of the unified bottom panel */}

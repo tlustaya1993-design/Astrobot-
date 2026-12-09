@@ -8,6 +8,7 @@ import { toast } from '@/hooks/use-toast';
 import { getAuthHeaders } from '@/lib/session';
 import { Input } from '@/components/ui/input';
 import { isPlausibleReceiptEmail, resolveReceiptEmailForPayment } from '@/lib/receipt-email';
+import { ConsentCheckboxText, hasStoredConsent, recordConsent } from '@/components/legal/ConsentCheckbox';
 
 const RECEIPT_EMAIL_STORAGE_KEY = 'astrobot_paywall_receipt_email';
 
@@ -51,6 +52,9 @@ export default function PaywallSheet({ open, onClose, reason }: PaywallSheetProp
   const [error, setError] = useState<string | null>(null);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [guestReceiptEmail, setGuestReceiptEmail] = useState('');
+  const [acceptOffer, setAcceptOffer] = useState(false);
+  const [acceptPersonal, setAcceptPersonal] = useState(false);
+  const consentMissing = !hasStoredConsent();
 
   useEffect(() => {
     if (!open) return;
@@ -94,8 +98,20 @@ export default function PaywallSheet({ open, onClose, reason }: PaywallSheetProp
       setError('Укажите email для чека');
       return;
     }
+    if (!acceptOffer || (consentMissing && !acceptPersonal)) {
+      setError('Отметьте согласие перед оплатой');
+      return;
+    }
     setLoading(true);
     try {
+      if (consentMissing) {
+        const saved = await recordConsent();
+        if (!saved) {
+          setError('Не удалось сохранить согласие. Попробуйте ещё раз.');
+          setLoading(false);
+          return;
+        }
+      }
       const returnUrl = `${window.location.origin}/chat?payment=success`;
       try {
         localStorage.setItem(RECEIPT_EMAIL_STORAGE_KEY, receiptEmailForPay);
@@ -260,10 +276,27 @@ export default function PaywallSheet({ open, onClose, reason }: PaywallSheetProp
                     <p className="text-xs text-muted-foreground">{reason}</p>
                   )}
 
+                  <div className="space-y-2 text-[11px] leading-snug text-muted-foreground">
+                    {consentMissing && (
+                      <label className="flex items-start gap-2">
+                        <input type="checkbox" className="mt-0.5" checked={acceptPersonal} onChange={(e) => setAcceptPersonal(e.target.checked)} />
+                        <ConsentCheckboxText />
+                      </label>
+                    )}
+                    <label className="flex items-start gap-2">
+                      <input type="checkbox" className="mt-0.5" checked={acceptOffer} onChange={(e) => setAcceptOffer(e.target.checked)} />
+                      <span>
+                        Оплачивая пакет, я принимаю условия{' '}
+                        <a className="text-primary underline underline-offset-2" href="/offer" target="_blank" rel="noreferrer">Публичной оферты</a>
+                        {' '}и соглашаюсь на немедленное начало оказания цифровой услуги.
+                      </span>
+                    </label>
+                  </div>
+
                   <button
                     type="button"
                     onClick={handlePay}
-                    disabled={!selected || loading}
+                    disabled={!selected || loading || !acceptOffer || (consentMissing && !acceptPersonal)}
                     className={`w-full py-3 rounded-2xl font-semibold transition inline-flex items-center justify-center gap-2 touch-manipulation ${
                       selected
                         ? 'bg-gradient-to-r from-[#D4AF37] to-[#F4D58D] text-[#1E1A0F] shadow-[0_0_20px_rgba(212,175,55,0.35)] hover:brightness-105'

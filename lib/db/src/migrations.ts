@@ -40,6 +40,10 @@ async function applySchemaPatches(pool: Pool): Promise<void> {
     ALTER TABLE users
     ADD COLUMN IF NOT EXISTS is_test boolean NOT NULL DEFAULT false
   `);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS consent_accepted_at timestamptz`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS consent_version text`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS consent_ip text`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS consent_user_agent text`);
 
   await pool.query(`
     ALTER TABLE contacts
