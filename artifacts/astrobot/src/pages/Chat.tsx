@@ -1494,8 +1494,8 @@ export default function Chat() {
                 <ConsentCheckboxText />
               </label>
             )}
-            <p className="px-2 pt-2 text-[11px] leading-snug text-muted-foreground/80">
-              Ответ составлен ИИ по натальной карте. Это не диагноз, не назначение и не совет врача, юриста или финансового специалиста. События и доход не гарантируются.
+            <p className="px-3 pt-1.5 text-center text-[11px] leading-tight text-muted-foreground/70">
+              АстроБот может допускать ошибки. Проверяйте важную информацию.
             </p>
           </div>
           </div>
