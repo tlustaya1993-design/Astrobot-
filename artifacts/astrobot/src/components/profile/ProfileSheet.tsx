@@ -511,22 +511,6 @@ export default function ProfileSheet({
                       <span className="text-xs text-muted-foreground shrink-0">→</span>
                     </button>
                   ) : null}
-                  <div className="space-y-1.5 px-1 text-[11px] leading-snug text-muted-foreground">
-                    <p>{SELLER.shortName}</p>
-                    <p>ИНН {SELLER.inn} · ОГРНИП {SELLER.ogrnip}</p>
-                    <p>{SELLER.email}</p>
-                    <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1">
-                      <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => { onClose(); setLocation('/offer'); }}>
-                        Оферта
-                      </button>
-                      <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => { onClose(); setLocation('/privacy'); }}>
-                        Политика
-                      </button>
-                      <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => { onClose(); setLocation('/consent'); }}>
-                        Согласие
-                      </button>
-                    </div>
-                  </div>
                   </div>
 
                   {isLoggedIn && (
@@ -643,6 +627,23 @@ export default function ProfileSheet({
                       </button>
                     </div>
                   )}
+
+                  <div className="space-y-1.5 px-1 pt-2 text-[11px] leading-snug text-muted-foreground">
+                    <p>{SELLER.shortName}</p>
+                    <p>ИНН {SELLER.inn} · ОГРНИП {SELLER.ogrnip}</p>
+                    <p>{SELLER.email}</p>
+                    <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1">
+                      <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => { onClose(); setLocation('/offer'); }}>
+                        Оферта
+                      </button>
+                      <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => { onClose(); setLocation('/privacy'); }}>
+                        Политика
+                      </button>
+                      <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => { onClose(); setLocation('/consent'); }}>
+                        Согласие
+                      </button>
+                    </div>
+                  </div>
                 </div>
               )}
 
