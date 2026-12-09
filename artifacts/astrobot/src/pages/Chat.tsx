@@ -1428,6 +1428,9 @@ export default function Chat() {
             />
           )}
           <div className="px-4 pb-2 pt-0">
+            <p className="px-3 pb-1.5 text-center text-[11px] leading-tight text-muted-foreground/70">
+              АстроБот может допускать ошибки. Проверяйте важную информацию.
+            </p>
             {inputValue.length > CHAR_COUNTER_THRESHOLD && (
               <div className={`text-right text-xs mb-1 tabular-nums ${inputValue.length > MAX_CHAT_MESSAGE_CHARS ? 'text-destructive font-medium' : inputValue.length > MAX_CHAT_MESSAGE_CHARS * 0.9 ? 'text-yellow-500' : 'text-muted-foreground'}`}>
                 {inputValue.length}/{MAX_CHAT_MESSAGE_CHARS}
@@ -1488,9 +1491,6 @@ export default function Chat() {
                 <ConsentCheckboxText />
               </label>
             )}
-            <p className="px-3 pt-1.5 text-center text-[11px] leading-tight text-muted-foreground/70">
-              АстроБот может допускать ошибки. Проверяйте важную информацию.
-            </p>
           </div>
           </div>
           {/* Nav tabs — part of the unified bottom panel */}
