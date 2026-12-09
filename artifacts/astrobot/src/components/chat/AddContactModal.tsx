@@ -45,6 +45,7 @@ export default function AddContactModal({
   const [placeSuggestions, setPlaceSuggestions] = useState<Array<{ label: string; lat: number; lng: number }>>([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [acceptThirdParty, setAcceptThirdParty] = useState(false);
   const [portalReady, setPortalReady] = useState(false);
 
   useEffect(() => {
@@ -76,6 +77,7 @@ export default function AddContactModal({
       setCoords(null);
     }
     setError('');
+    setAcceptThirdParty(false);
     setPlaceSuggestions([]);
     setShowSuggestions(false);
   }, [open, mode, initialContact]);
@@ -143,6 +145,10 @@ export default function AddContactModal({
     e.preventDefault();
     if (!name.trim() || !birthDate) {
       setError('Имя и дата рождения обязательны');
+      return;
+    }
+    if (mode === 'create' && !acceptThirdParty) {
+      setError('Подтвердите, что вправе указать данные этого человека');
       return;
     }
     setLoading(true);
@@ -367,12 +373,24 @@ export default function AddContactModal({
                   </div>
                 </div>
 
+                {mode === 'create' && (
+                  <label className="flex items-start gap-2 text-[11px] leading-snug text-muted-foreground">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5"
+                      checked={acceptThirdParty}
+                      onChange={(e) => setAcceptThirdParty(e.target.checked)}
+                    />
+                    <span>Подтверждаю, что вправе указать имя и данные рождения этого человека. Подробности — в оферте.</span>
+                  </label>
+                )}
+
                 {error && <p className="text-sm text-red-400">{error}</p>}
 
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 pt-2">
                   <button
                     type="submit"
-                    disabled={loading || deleting}
+                    disabled={loading || deleting || (mode === 'create' && !acceptThirdParty)}
                     className="w-full py-3.5 bg-primary text-primary-foreground rounded-xl font-semibold hover:bg-primary/90 disabled:opacity-50 transition-colors touch-manipulation min-h-[48px]"
                   >
                     {loading ? (

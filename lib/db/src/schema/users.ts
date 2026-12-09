@@ -27,6 +27,10 @@ export const usersTable = pgTable("users", {
   requestsBalance: integer("requests_balance").notNull().default(0),
   requestsUsed: integer("requests_used").notNull().default(0),
   isTest: boolean("is_test").notNull().default(false),
+  consentAcceptedAt: timestamp("consent_accepted_at"),
+  consentVersion: text("consent_version"),
+  consentIp: text("consent_ip"),
+  consentUserAgent: text("consent_user_agent"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });

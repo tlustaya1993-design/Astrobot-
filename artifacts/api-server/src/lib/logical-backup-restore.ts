@@ -126,12 +126,16 @@ async function restorePayload(client: PoolClient, backup: LogicalBackupPayload) 
           session_id, email, password_hash, name, birth_date, birth_time, birth_time_unknown,
           birth_place, birth_lat, birth_lng, avatar_json, gender, language, onboarding_done,
           tone_preferred_depth, tone_preferred_style, tone_emotional_sensitivity, tone_familiarity_level,
-          requests_balance, requests_used, is_test, created_at, updated_at
+          requests_balance, requests_used, is_test,
+          consent_accepted_at, consent_version, consent_ip, consent_user_agent,
+          created_at, updated_at
         ) VALUES (
           $1,$2,$3,$4,$5,$6,COALESCE($7,false),
           $8,$9,$10,$11,$12,COALESCE($13,'ru'),COALESCE($14,false),
           $15,$16,$17,$18,
-          COALESCE($19,0),COALESCE($20,0),COALESCE($21,false),COALESCE($22,NOW()),COALESCE($23,NOW())
+          COALESCE($19,0),COALESCE($20,0),COALESCE($21,false),
+          $22,$23,$24,$25,
+          COALESCE($26,NOW()),COALESCE($27,NOW())
         )
         ON CONFLICT (session_id) DO UPDATE SET
           email = COALESCE(EXCLUDED.email, users.email),
@@ -154,6 +158,10 @@ async function restorePayload(client: PoolClient, backup: LogicalBackupPayload) 
           requests_balance = GREATEST(users.requests_balance, EXCLUDED.requests_balance),
           requests_used = GREATEST(users.requests_used, EXCLUDED.requests_used),
           is_test = users.is_test OR EXCLUDED.is_test,
+          consent_accepted_at = COALESCE(users.consent_accepted_at, EXCLUDED.consent_accepted_at),
+          consent_version = COALESCE(users.consent_version, EXCLUDED.consent_version),
+          consent_ip = COALESCE(users.consent_ip, EXCLUDED.consent_ip),
+          consent_user_agent = COALESCE(users.consent_user_agent, EXCLUDED.consent_user_agent),
           updated_at = NOW()`,
       [
         row.session_id,
@@ -177,6 +185,10 @@ async function restorePayload(client: PoolClient, backup: LogicalBackupPayload) 
         row.requests_balance,
         row.requests_used,
         row.is_test,
+        row.consent_accepted_at,
+        row.consent_version,
+        row.consent_ip,
+        row.consent_user_agent,
         row.created_at,
         row.updated_at,
       ],

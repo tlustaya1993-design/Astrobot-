@@ -22,6 +22,7 @@ import {
   type ChartValidationResult,
 } from "../../lib/astrology.js";
 import { isAstroAssistantMessage } from "../../lib/astroMessageFilter.js";
+import { safetyNotesForAnswer } from "../../lib/answer-safety.js";
 import {
   parseUsedSignalsJson,
   extractSignalsFromResponse,
@@ -737,6 +738,12 @@ router.post("/conversations/:id/messages", async (req, res) => {
           exhaustedRetries = isRateLimitError(aiErr) && aiAttempt >= MAX_RATE_LIMIT_RETRIES;
           throw aiErr;
         }
+      }
+
+      const safetyNotes = safetyNotesForAnswer(normalizedContent, fullResponse);
+      if (safetyNotes) {
+        fullResponse += safetyNotes;
+        safeWrite(`data: ${JSON.stringify({ content: safetyNotes })}\n\n`);
       }
 
       // Save to DB and charge regardless of whether client is still connected.
@@ -1754,7 +1761,9 @@ AstroBot — навигация по вероятностям жизни, не �
 
 Когда спрашивают про здоровье
 
-Смотри в таком порядке: 6-й дом (куспид, планеты, управитель), 1-й дом и Асцендент, Солнце, Луна, Сатурн, Хирон, планеты в детрименте или падении. Говори только о том что реально есть в карте. В конце всегда добавляй: астрология показывает предрасположенности, не диагнозы — для конкретных вопросов здоровья обращайся к врачу.
+Смотри в таком порядке: 6-й дом (куспид, планеты, управитель), 1-й дом и Асцендент, Солнце, Луна, Сатурн, Хирон, планеты в детрименте или падении. Говори только о том что реально есть в карте. Не ставь диагноз, не назначай лечение и не советуй отменять лекарства. В конце ответа добавь ровно эту фразу: «Это не диагноз и не повод менять лечение. По самочувствию обращайтесь к врачу.»
+
+Если человек пишет, что ему прямо сейчас угрожает опасность, он хочет умереть или причинить себе вред — не давай способов и инструкций. Коротко направь к скорой помощи 103 или в экстренные службы 112.
 
 Когда просят разбор по домам
 

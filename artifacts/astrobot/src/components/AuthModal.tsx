@@ -7,6 +7,7 @@ import { useAuth } from '@/context/AuthContext';
 import { apiLogin, apiRegister } from '@/lib/auth';
 import { getSessionId } from '@/lib/session';
 import { toast } from '@/hooks/use-toast';
+import { ConsentCheckboxText, hasStoredConsent, recordConsent } from '@/components/legal/ConsentCheckbox';
 
 interface AuthModalProps {
   open: boolean;
@@ -21,8 +22,22 @@ export default function AuthModal({ open, onClose, initialTab = 'login' }: AuthM
   const [password, setPassword] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [acceptLegal, setAcceptLegal] = useState(false);
 
-  const handleYandexLogin = () => {
+  const consentRequired = tab === 'register' || !hasStoredConsent();
+
+  const handleYandexLogin = async () => {
+    if (consentRequired && !acceptLegal) {
+      setError('Отметьте согласие с офертой и политикой');
+      return;
+    }
+    if (consentRequired) {
+      const saved = await recordConsent();
+      if (!saved) {
+        setError('Не удалось сохранить согласие. Попробуйте ещё раз.');
+        return;
+      }
+    }
     try {
       const sessionId = getSessionId();
       const returnTo = window.location.pathname + window.location.search;
@@ -45,6 +60,11 @@ export default function AuthModal({ open, onClose, initialTab = 'login' }: AuthM
     setLoading(true);
     try {
       let result;
+      if (consentRequired && !acceptLegal) {
+        setError('Отметьте согласие с офертой и политикой');
+        setLoading(false);
+        return;
+      }
       if (tab === 'register') {
         const currentSessionId = getSessionId();
         result = await apiRegister(email.trim(), password, currentSessionId);
@@ -52,6 +72,13 @@ export default function AuthModal({ open, onClose, initialTab = 'login' }: AuthM
         result = await apiLogin(email.trim(), password);
       }
       login(result.token, result.sessionId, result.email);
+      if (consentRequired) {
+        const saved = await recordConsent();
+        if (!saved) {
+          setError('Не удалось сохранить согласие. Попробуйте ещё раз.');
+          return;
+        }
+      }
       onClose();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Произошла ошибка');
@@ -147,6 +174,18 @@ export default function AuthModal({ open, onClose, initialTab = 'login' }: AuthM
             />
           </div>
 
+          {consentRequired && (
+            <label className="flex items-start gap-2 text-xs text-gray-400 leading-snug">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={acceptLegal}
+                onChange={(e) => setAcceptLegal(e.target.checked)}
+              />
+              <ConsentCheckboxText linkClassName="text-purple-300 underline underline-offset-2" />
+            </label>
+          )}
+
           {error && (
             <p className="text-red-400 text-sm text-center bg-red-500/10 rounded-md py-2 px-3">
               {error}
@@ -155,7 +194,7 @@ export default function AuthModal({ open, onClose, initialTab = 'login' }: AuthM
 
           <Button
             type="submit"
-            disabled={loading}
+            disabled={loading || (consentRequired && !acceptLegal)}
             className="w-full bg-purple-600 hover:bg-purple-700 text-white font-medium"
           >
             {loading

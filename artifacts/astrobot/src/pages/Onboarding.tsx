@@ -21,6 +21,7 @@ import { cn } from '@/lib/utils';
 import { useAuth } from '@/context/AuthContext';
 import { FRESH_ONBOARDING_KEY } from '@/context/TutorialContext';
 import { ONBOARDING_THEME_COLOR } from '@/lib/onboardingTheme';
+import { ConsentCheckboxText, recordConsent } from '@/components/legal/ConsentCheckbox';
 
 const slideVariants = {
   enter: { x: 40, opacity: 0 },
@@ -147,6 +148,7 @@ export default function Onboarding() {
   const [birthTimeUnknown, setBirthTimeUnknown] = useState(false);
   const [isCitySelected, setIsCitySelected] = useState(false);
   const [cityDraft, setCityDraft] = useState('');
+  const [acceptLegal, setAcceptLegal] = useState(false);
   const [formData, setFormData] = useState<UpsertUserBody>({
     name: '',
     birthDate: '',
@@ -392,8 +394,17 @@ export default function Onboarding() {
       setCityError('Выберите город из списка подсказок');
       return;
     }
+    if (!acceptLegal) {
+      setErrorMsg('Отметьте согласие с офертой и политикой');
+      return;
+    }
 
     try {
+      const consentSaved = await recordConsent();
+      if (!consentSaved) {
+        setErrorMsg('Не удалось сохранить согласие. Попробуйте ещё раз.');
+        return;
+      }
       await upsertMutation.mutateAsync({
         data: {
           ...formData,
@@ -596,10 +607,19 @@ export default function Onboarding() {
                     <button type="button" onClick={handleBack} className={backLinkClass}>
                       ← Назад
                     </button>
+                    <label className="flex items-start gap-2 text-left text-[11px] leading-snug text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        checked={acceptLegal}
+                        onChange={(e) => setAcceptLegal(e.target.checked)}
+                      />
+                      <ConsentCheckboxText />
+                    </label>
                     <Button
                       className={cn('w-full', ctaButtonClass)}
                       onClick={handleComplete}
-                      disabled={!canBuildChart || upsertMutation.isPending}
+                      disabled={!canBuildChart || !acceptLegal || upsertMutation.isPending}
                       isLoading={upsertMutation.isPending}
                     >
                       <span className="inline-flex items-center justify-center gap-1.5">
