@@ -9,6 +9,7 @@ import { syncYooKassaPaymentFromProvider } from "../lib/billing-credits.js";
 import { createLogicalBackupPayload, gzipLogicalBackup } from "../lib/logical-backup.js";
 import { settlePayment, settlePaymentByInternalId } from "../lib/settle-payment.js";
 import { safeBuildSystemPrompt } from "./openai/conversations.js";
+import { logger } from "../lib/logger.js";
 
 const router: IRouter = Router();
 
@@ -33,26 +34,46 @@ function isAdminEmail(email: string | null | undefined): boolean {
   return OWNER_ADMIN_EMAILS.includes(normalized) || parseAdminEmails().includes(normalized);
 }
 
-async function resolveEffectiveEmail(req: { authEmail?: string; sessionId?: string }): Promise<string | null> {
-  // A bearer token is required. x-session-id alone must not open the admin.
-  if (!req.authEmail?.trim() || !req.sessionId) return null;
-  const authenticatedEmail = req.authEmail.trim().toLowerCase();
+function normalizeEmail(email: string | null | undefined): string | null {
+  if (!email) return null;
+  const normalized = email
+    .trim()
+    .toLowerCase()
+    .replace(/[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g, "-");
+  return normalized || null;
+}
+
+async function resolveEffectiveEmail(req: {
+  authEmail?: string;
+  sessionId?: string;
+  authenticated?: boolean;
+}): Promise<string | null> {
+  // A verified bearer token is required. x-session-id alone must not open the admin.
+  if (!req.authenticated || !req.sessionId) {
+    logger.warn(
+      { authenticated: Boolean(req.authenticated), hasSession: Boolean(req.sessionId), tokenEmail: normalizeEmail(req.authEmail) },
+      "admin access denied before lookup",
+    );
+    return null;
+  }
+  const tokenEmail = normalizeEmail(req.authEmail);
   const [user] = await db
     .select({ email: usersTable.email })
     .from(usersTable)
     .where(eq(usersTable.sessionId, req.sessionId))
     .limit(1);
   if (!user) return null;
-  const storedEmail = user.email?.trim().toLowerCase() || null;
-  // The token was issued for this session. Trust the account email on that row
-  // when it is an admin address, even if the token's email claim is older.
+  const storedEmail = normalizeEmail(user.email);
+  // The token and the account row can disagree after Yandex login. Either address
+  // is enough when it belongs to the owner; the token still has to be real.
+  if (tokenEmail && isAdminEmail(tokenEmail)) return tokenEmail;
   if (storedEmail && isAdminEmail(storedEmail)) return storedEmail;
-  if (storedEmail === authenticatedEmail && isAdminEmail(authenticatedEmail)) return authenticatedEmail;
+  logger.warn({ tokenEmail, storedEmail }, "admin access denied");
   return null;
 }
 
 async function requireAdmin(
-  req: { authEmail?: string; sessionId?: string },
+  req: { authEmail?: string; sessionId?: string; authenticated?: boolean },
   res: { status: (n: number) => { json: (x: unknown) => void } },
 ): Promise<boolean> {
   const effectiveEmail = await resolveEffectiveEmail(req);
