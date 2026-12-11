@@ -6,6 +6,8 @@ declare module "express" {
   interface Request {
     sessionId?: string;
     authEmail?: string;
+    /** True only when sessionId came from a verified bearer token, not x-session-id. */
+    authenticated?: boolean;
   }
 }
 
@@ -24,6 +26,7 @@ export function sessionMiddleware(req: Request, _res: Response, next: NextFuncti
       const payload = jwt.verify(token, JWT_SECRET) as { sessionId: string; email?: string };
       req.sessionId = payload.sessionId;
       req.authEmail = payload.email;
+      req.authenticated = true;
       return next();
     } catch {
       // Invalid token — fall through to x-session-id
