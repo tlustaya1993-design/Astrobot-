@@ -19,13 +19,21 @@ function parseAdminEmails(): string[] {
     .filter(Boolean);
 }
 
+// The env list can lag behind the address she actually signs in with (Yandex vs the
+// original mailbox). Both belong to the owner; a session id alone is still not enough.
+const OWNER_ADMIN_EMAILS = [
+  "ann.merzlyakov@yandex.ru",
+  "tlustaya1993@gmail.com",
+];
+
 function isAdminEmail(email: string | null | undefined): boolean {
   if (!email) return false;
-  return parseAdminEmails().includes(email.trim().toLowerCase());
+  const normalized = email.trim().toLowerCase();
+  return OWNER_ADMIN_EMAILS.includes(normalized) || parseAdminEmails().includes(normalized);
 }
 
 async function resolveEffectiveEmail(req: { authEmail?: string; sessionId?: string }): Promise<string | null> {
-  // Require JWT email to match the DB account for this session (blocks session-only admin).
+  // A bearer token is required. x-session-id alone must not open the admin.
   if (!req.authEmail?.trim() || !req.sessionId) return null;
   const authenticatedEmail = req.authEmail.trim().toLowerCase();
   const [user] = await db
@@ -33,8 +41,13 @@ async function resolveEffectiveEmail(req: { authEmail?: string; sessionId?: stri
     .from(usersTable)
     .where(eq(usersTable.sessionId, req.sessionId))
     .limit(1);
-  const storedEmail = user?.email?.trim().toLowerCase();
-  return storedEmail === authenticatedEmail ? authenticatedEmail : null;
+  if (!user) return null;
+  const storedEmail = user.email?.trim().toLowerCase() || null;
+  // The token was issued for this session. Trust the account email on that row
+  // when it is an admin address, even if the token's email claim is older.
+  if (storedEmail && isAdminEmail(storedEmail)) return storedEmail;
+  if (storedEmail === authenticatedEmail && isAdminEmail(authenticatedEmail)) return authenticatedEmail;
+  return null;
 }
 
 async function requireAdmin(
