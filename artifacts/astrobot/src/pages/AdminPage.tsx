@@ -1,5 +1,4 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Link } from "wouter";
 import { AppLayout } from "@/components/layout/AppLayout";
 import { getAuthHeaders } from "@/lib/session";
 import { useAuth } from "@/context/AuthContext";
@@ -125,6 +124,13 @@ export default function AdminPage() {
   const [promptLoading, setPromptLoading] = useState(false);
   const [promptVisible, setPromptVisible] = useState(false);
   const [promptCopied, setPromptCopied] = useState(false);
+  const [accessError, setAccessError] = useState<string | null>(null);
+
+  const noteAccess = (res: Response, payload: { error?: string }) => {
+    if (res.status === 403) {
+      setAccessError(payload.error || "Доступ только для администратора");
+    }
+  };
 
   const canSearch = useMemo(() => queryEmail.trim().length > 4, [queryEmail]);
 
@@ -133,7 +139,11 @@ export default function AdminPage() {
     try {
       const res = await fetch("/api/admin/metrics", { headers: getAuthHeaders() });
       const payload = (await res.json()) as { ok?: boolean; error?: string } & Partial<AdminMetrics>;
-      if (!res.ok || !payload.ok) throw new Error(payload.error || `Ошибка (${res.status})`);
+      if (!res.ok || !payload.ok) {
+        noteAccess(res, payload);
+        throw new Error(payload.error || `Ошибка (${res.status})`);
+      }
+      setAccessError(null);
       setMetrics({
         registered: payload.registered ?? 0,
         onboardedGuests: payload.onboardedGuests ?? 0,
@@ -166,7 +176,11 @@ export default function AdminPage() {
     try {
       const res = await fetch("/api/admin/status", { headers: getAuthHeaders() });
       const payload = (await res.json()) as { ok?: boolean; overall?: ServiceStatus; checks?: ServiceCheck[] };
-      if (!res.ok || !payload.ok) throw new Error();
+      if (!res.ok || !payload.ok) {
+        noteAccess(res, payload);
+        throw new Error();
+      }
+      setAccessError(null);
       setSystemStatus({ overall: payload.overall ?? "error", checks: payload.checks ?? [] });
     } catch {
       // best-effort
@@ -184,7 +198,11 @@ export default function AdminPage() {
       if (to) params.set("to", to);
       const res = await fetch(`/api/admin/finance?${params.toString()}`, { headers: getAuthHeaders() });
       const payload = (await res.json()) as { ok?: boolean; error?: string } & Partial<AdminFinance>;
-      if (!res.ok || !payload.ok) throw new Error(payload.error || `Ошибка (${res.status})`);
+      if (!res.ok || !payload.ok) {
+        noteAccess(res, payload);
+        throw new Error(payload.error || `Ошибка (${res.status})`);
+      }
+      setAccessError(null);
       setFinance({
         revenue: payload.revenue ?? 0,
         refunded: payload.refunded ?? 0,
@@ -359,17 +377,28 @@ export default function AdminPage() {
 
   return (
     <AppLayout>
-      <div className="flex-1 overflow-y-auto px-4 py-4 max-w-3xl mx-auto w-full">
+      <div className="flex-1 overflow-y-auto px-4 py-4 max-w-3xl mx-auto w-full space-y-4">
         <div className="mb-4 flex items-center justify-between gap-2">
           <h1 className="text-xl font-semibold">Админка</h1>
-          <Link href="/chat" className="text-sm text-primary underline underline-offset-2">
+          <button
+            type="button"
+            onClick={() => { window.location.assign("/chat"); }}
+            className="text-sm text-primary underline underline-offset-2"
+          >
             Вернуться в чат
-          </Link>
+          </button>
         </div>
 
         {!isLoggedIn ? (
           <div className="rounded-xl border border-border bg-card p-4 text-sm">
             Нужно войти в аккаунт администратора.
+          </div>
+        ) : null}
+
+        {accessError ? (
+          <div className="rounded-xl border border-destructive/40 bg-destructive/10 p-4 text-sm">
+            {accessError}
+            {email ? ` Сейчас вход: ${email}.` : ""}
           </div>
         ) : null}
 
