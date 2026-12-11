@@ -18,6 +18,12 @@ type AdminMetrics = {
   wau: number;
   dauShare: number;
   wauShare: number;
+  todayArrived: number;
+  todayOnboarded: number;
+  todayRegistered: number;
+  todayChatted: number;
+  todayPaid: number;
+  todayRevenue: number;
 };
 
 type ServiceStatus = "ok" | "degraded" | "error";
@@ -141,6 +147,12 @@ export default function AdminPage() {
         wau: payload.wau ?? 0,
         dauShare: payload.dauShare ?? 0,
         wauShare: payload.wauShare ?? 0,
+        todayArrived: payload.todayArrived ?? 0,
+        todayOnboarded: payload.todayOnboarded ?? 0,
+        todayRegistered: payload.todayRegistered ?? 0,
+        todayChatted: payload.todayChatted ?? 0,
+        todayPaid: payload.todayPaid ?? 0,
+        todayRevenue: payload.todayRevenue ?? 0,
       });
     } catch {
       // metrics are best-effort, skip toast noise
@@ -206,6 +218,15 @@ export default function AdminPage() {
       fetchMetrics();
       fetchFinance(financePeriod, customFrom, customTo);
     }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLoggedIn]);
+
+  useEffect(() => {
+    if (!isLoggedIn) return;
+    const tick = window.setInterval(() => {
+      void fetchMetrics();
+    }, 20_000);
+    return () => window.clearInterval(tick);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isLoggedIn]);
 
@@ -546,6 +567,34 @@ export default function AdminPage() {
             <p className="text-sm text-muted-foreground">Загрузка...</p>
           ) : metrics ? (
             <div className="space-y-3">
+              <div className="rounded-lg border border-primary/40 bg-primary/10 px-3 py-2.5 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-medium text-primary">Сегодня, по Москве</p>
+                  <p className="text-[11px] text-muted-foreground">само обновляется</p>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <p className="text-lg font-semibold">{metrics.todayArrived.toLocaleString("ru-RU")}</p>
+                    <p className="text-xs text-muted-foreground">согласились и зашли</p>
+                  </div>
+                  <div>
+                    <p className="text-lg font-semibold">{metrics.todayOnboarded.toLocaleString("ru-RU")}</p>
+                    <p className="text-xs text-muted-foreground">прошли знакомство</p>
+                  </div>
+                  <div>
+                    <p className="text-lg font-semibold">{metrics.todayChatted.toLocaleString("ru-RU")}</p>
+                    <p className="text-xs text-muted-foreground">написали в чат</p>
+                  </div>
+                  <div>
+                    <p className="text-lg font-semibold">{metrics.todayRegistered.toLocaleString("ru-RU")}</p>
+                    <p className="text-xs text-muted-foreground">вошли в аккаунт</p>
+                  </div>
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  Оплатили: {metrics.todayPaid.toLocaleString("ru-RU")} · {fmtRub(metrics.todayRevenue)}
+                </p>
+              </div>
+
               {/* Segments */}
               <div className="grid grid-cols-2 gap-3">
                 <div className="rounded-lg bg-background border border-border px-3 py-2">
