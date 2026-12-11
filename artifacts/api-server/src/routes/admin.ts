@@ -22,6 +22,7 @@ function parseAdminEmails(): string[] {
 // The env list can lag behind the address she actually signs in with (Yandex vs the
 // original mailbox). Both belong to the owner; a session id alone is still not enough.
 const OWNER_ADMIN_EMAILS = [
+  "ann-merzlyakov@yandex.ru",
   "ann.merzlyakov@yandex.ru",
   "tlustaya1993@gmail.com",
 ];
