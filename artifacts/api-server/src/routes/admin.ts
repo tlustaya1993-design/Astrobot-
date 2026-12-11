@@ -186,12 +186,21 @@ router.get("/finance", async (req, res) => {
   });
 });
 
+function startOfMoscowDay(now = new Date()): Date {
+  const day = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/Moscow",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+  return new Date(`${day}T00:00:00+03:00`);
+}
+
 router.get("/metrics", async (req, res) => {
   if (!(await requireAdmin(req, res))) return;
 
   const now = new Date();
-  const startOfToday = new Date(now);
-  startOfToday.setHours(0, 0, 0, 0);
+  const startOfToday = startOfMoscowDay(now);
   const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
 
   const adminEmails = parseAdminEmails();
@@ -293,6 +302,53 @@ router.get("/metrics", async (req, res) => {
   const dauShare = registered > 0 ? dau / registered : 0;
   const wauShare = registered > 0 ? wau / registered : 0;
 
+  const realToday = and(
+    sql`${usersTable.isTest} = false`,
+    notAdmin,
+    sql`${usersTable.createdAt} >= ${startOfToday}`,
+  );
+
+  const [{ todayArrived }] = await db
+    .select({ todayArrived: sql<number>`cast(count(*) as int)` })
+    .from(usersTable)
+    .where(and(realToday, sql`${usersTable.consentAcceptedAt} IS NOT NULL`));
+
+  const [{ todayOnboarded }] = await db
+    .select({ todayOnboarded: sql<number>`cast(count(*) as int)` })
+    .from(usersTable)
+    .where(and(realToday, sql`${usersTable.onboardingDone} = true`));
+
+  const [{ todayRegistered }] = await db
+    .select({ todayRegistered: sql<number>`cast(count(*) as int)` })
+    .from(usersTable)
+    .where(and(realToday, sql`${usersTable.email} IS NOT NULL`));
+
+  const [{ todayChatted }] = await db
+    .select({ todayChatted: sql<number>`cast(count(distinct ${usersTable.id}) as int)` })
+    .from(messages)
+    .innerJoin(conversations, eq(messages.conversationId, conversations.id))
+    .innerJoin(usersTable, eq(usersTable.sessionId, conversations.sessionId))
+    .where(and(
+      sql`${messages.createdAt} >= ${startOfToday}`,
+      sql`${messages.role} = 'user'`,
+      sql`${usersTable.isTest} = false`,
+      notAdmin,
+    ));
+
+  const [paidRow] = await db
+    .select({
+      todayPaid: sql<number>`cast(count(distinct ${paymentsTable.sessionId}) as int)`,
+      todayRevenue: sql<string>`coalesce(sum(cast(${paymentsTable.amountRub} as numeric)), 0)`,
+    })
+    .from(paymentsTable)
+    .innerJoin(usersTable, eq(usersTable.sessionId, paymentsTable.sessionId))
+    .where(and(
+      sql`${paymentsTable.creditsAppliedAt} >= ${startOfToday}`,
+      sql`${paymentsTable.refundedAt} IS NULL`,
+      sql`${usersTable.isTest} = false`,
+      notAdmin,
+    ));
+
   res.json({
     ok: true,
     registered,
@@ -307,6 +363,12 @@ router.get("/metrics", async (req, res) => {
     wau,
     dauShare,
     wauShare,
+    todayArrived,
+    todayOnboarded,
+    todayRegistered,
+    todayChatted,
+    todayPaid: paidRow?.todayPaid ?? 0,
+    todayRevenue: parseFloat(paidRow?.todayRevenue ?? "0"),
   });
 });
 
