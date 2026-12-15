@@ -73,17 +73,32 @@ ${contextLines ? `Контекст:\n${contextLines}` : ""}
   }
 }
 
-async function sendToTelegram(text: string): Promise<void> {
+async function postTelegram(text: string, parseMode?: "HTML"): Promise<void> {
   const url = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`;
   const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chat_id: TELEGRAM_CHAT_ID, text, parse_mode: "HTML" }),
+    body: JSON.stringify({
+      chat_id: TELEGRAM_CHAT_ID,
+      text,
+      ...(parseMode ? { parse_mode: parseMode } : {}),
+    }),
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
-    throw new Error(`Telegram API error ${res.status}: ${errText}`);
+    throw new Error(`Telegram API error ${res.status}: ${errText.slice(0, 200)}`);
   }
+}
+
+async function sendToTelegram(text: string): Promise<void> {
+  await postTelegram(text, "HTML");
+}
+
+/** Plain ops message. Skips when the admin bot is not configured. */
+export async function sendTelegramPlain(text: string): Promise<boolean> {
+  if (!isConfigured()) return false;
+  await postTelegram(text);
+  return true;
 }
 
 /**
