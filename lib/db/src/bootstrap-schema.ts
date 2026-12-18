@@ -28,6 +28,11 @@ export async function ensureBootstrapSchema(pool: Pool): Promise<void> {
     requests_balance integer NOT NULL DEFAULT 0,
     requests_used integer NOT NULL DEFAULT 0,
     is_test boolean NOT NULL DEFAULT false,
+    telegram_id text,
+    telegram_username text,
+    source text,
+    skip_intro_popups boolean NOT NULL DEFAULT false,
+    intro_conversation_id integer,
     created_at timestamp NOT NULL DEFAULT now(),
     updated_at timestamp NOT NULL DEFAULT now()
   )`);

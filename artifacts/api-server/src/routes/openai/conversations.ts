@@ -643,6 +643,19 @@ router.post("/conversations/:id/messages", async (req, res) => {
         : "[астрологический разбор был предоставлен — актуальные данные находятся в текущем расчёте]"
       : m.content,
   }));
+  // Стартовый разбор воронки Тёти лежит в истории без реплики пользователя.
+  // Claude требует, чтобы первым шло user-сообщение.
+  const llmMessages =
+    chatMessages[0]?.role === "assistant"
+      ? [
+          {
+            role: "user" as const,
+            content:
+              "В этом чате уже есть подготовленный разбор. Дальше отвечай на уточнения в том же тоне, опираясь на карту и на этот разбор.",
+          },
+          ...chatMessages,
+        ]
+      : chatMessages;
 
   let heartbeat: ReturnType<typeof setInterval> | undefined;
 
@@ -699,7 +712,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
               max_tokens: 8192,
               temperature: CHAT_RESPONSE_TEMPERATURE,
               system: systemPrompt,
-              messages: chatMessages,
+              messages: llmMessages,
             });
 
             for await (const event of stream) {
@@ -714,7 +727,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
               model: process.env.OPENAI_CHAT_MODEL || "gpt-4o-mini",
               temperature: CHAT_RESPONSE_TEMPERATURE,
               stream: true,
-              messages: [{ role: "system", content: systemPrompt }, ...chatMessages],
+              messages: [{ role: "system", content: systemPrompt }, ...llmMessages],
             });
 
             for await (const chunk of stream) {
@@ -931,6 +944,12 @@ async function extractAndSaveMemories(sessionId: string, userMsg: string, assist
 
 // ── Types ────────────────────────────────────────────────────────────────────
 
+/** Слои карты (соляр, прогрессии, транзиты) считаются на этот год, а не на «сегодня». */
+export type ForecastAnchor = {
+  year: number;
+  asOf: Date;
+};
+
 type UserRow = {
   name?: string | null; birthDate?: string | null; birthTime?: string | null;
   birthPlace?: string | null; birthLat?: number | null; birthLng?: number | null;
@@ -1061,6 +1080,7 @@ function safeBuildSystemPrompt(
   hookAffirmation = false,
   isShortContinuation = false,
   topicAccompaniment: TopicAccompanimentAnalysis | null = null,
+  forecast?: ForecastAnchor,
 ): string {
   try {
     return buildSystemPrompt(
@@ -1073,6 +1093,7 @@ function safeBuildSystemPrompt(
       hookAffirmation,
       isShortContinuation,
       topicAccompaniment,
+      forecast,
     );
   } catch (err) {
     logger.error({ err }, "buildSystemPrompt failed; using fallback system prompt");
@@ -1156,9 +1177,11 @@ function buildNatalContext(profile: BirthProfile, contextLabel: string): NatalCo
 
 // ─── User data (natal + all extended layers) ──────────────────────────────────
 
-function calcUserData(user: UserRow) {
+function calcUserData(user: UserRow, forecast?: ForecastAnchor) {
   let ephemerisSection = "", solarRetSection = "";
   let progressSection = "", lunarRetSection = "", solarArcSection = "", transitPerfSection = "";
+  const year = forecast?.year ?? new Date().getFullYear();
+  const asOf = forecast?.asOf ?? new Date();
 
   const { chart: natalChart, natalSection, validation } = buildNatalContext(
     { birthDate: user?.birthDate, birthTime: user?.birthTime, birthLat: user?.birthLat, birthLng: user?.birthLng, name: user?.name },
@@ -1170,13 +1193,13 @@ function calcUserData(user: UserRow) {
     const lon = user?.birthLng != null ? Number(user.birthLng) : null;
 
     try {
-      const sr = calcSolarReturn(user!.birthDate!, user?.birthTime || null, lat, lon, new Date().getFullYear());
+      const sr = calcSolarReturn(user!.birthDate!, user?.birthTime || null, lat, lon, year);
       solarRetSection = `\n${formatSolarReturnForPrompt(sr)}\n`;
     } catch { /* no SR */ }
 
     try {
       const birthYear = parseInt(user!.birthDate!.split("-")[0]);
-      const age = new Date().getFullYear() - birthYear;
+      const age = year - birthYear;
       const prog = calcProgressions(user!.birthDate!, user?.birthTime || null, lat, lon, age);
       progressSection = `\n${formatProgressionsForPrompt(prog)}\n`;
     } catch { /* no progressions */ }
@@ -1184,24 +1207,24 @@ function calcUserData(user: UserRow) {
     try {
       const natalMoon = natalChart.planets.find(p => p.planet === "Луна");
       if (natalMoon) {
-        const lr = calcLunarReturn(natalMoon.longitude, new Date());
+        const lr = calcLunarReturn(natalMoon.longitude, asOf);
         lunarRetSection = `\n${formatLunarReturnForPrompt(lr)}\n`;
       }
     } catch { /* no lunar return */ }
 
     try {
-      const sa = calcSolarArcDirections(user!.birthDate!, user?.birthTime || null, lat, lon);
+      const sa = calcSolarArcDirections(user!.birthDate!, user?.birthTime || null, lat, lon, asOf);
       solarArcSection = `\n${formatSolarArcForPrompt(sa)}\n`;
     } catch { /* no solar arc */ }
   }
 
   try {
-    const ephem = calcEphemeris(natalChart ?? undefined);
+    const ephem = calcEphemeris(natalChart ?? undefined, asOf);
     ephemerisSection = `\n${formatEphemerisForPrompt(ephem, natalChart ?? undefined)}\n`;
 
     if (natalChart && validation.planetsValid && ephem.transitAspects && ephem.transitAspects.length > 0) {
       try {
-        const withDates = calcTransitPerfections(ephem.transitAspects, natalChart);
+        const withDates = calcTransitPerfections(ephem.transitAspects, natalChart, asOf);
         const formatted = formatTransitPerfectionsForPrompt(withDates);
         if (formatted) transitPerfSection = `\n${formatted}\n`;
       } catch { /* no perfection dates */ }
@@ -1285,8 +1308,9 @@ function buildSystemPrompt(
   hookAffirmation = false,
   isShortContinuation = false,
   topicAccompaniment: TopicAccompanimentAnalysis | null = null,
+  forecast?: ForecastAnchor,
 ): string {
-  const { natalChart, natalSection, ephemerisSection, solarRetSection, progressSection, lunarRetSection, solarArcSection, transitPerfSection, validation: userValidation } = calcUserData(user);
+  const { natalChart, natalSection, ephemerisSection, solarRetSection, progressSection, lunarRetSection, solarArcSection, transitPerfSection, validation: userValidation } = calcUserData(user, forecast);
 
   // Contact chart — calculated once here and reused for both the contact section
   // and synastry (no double calculation, no stale data from history).
@@ -1385,10 +1409,14 @@ ${contactAstroSection ? `\n${contactAstroSection}\n` : ""}`
     : "";
 
   const todayStr = new Date().toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  const forecastNote = forecast
+    ? `\nОпорный год этого ответа: ${forecast.year}. Соляр, прогрессии, солнечная дуга, эфемериды и даты точных транзитов в профиле посчитаны на ${forecast.year} год (опорная дата ${forecast.asOf.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })}). Строка «Сегодня» — реальная календарная дата и эти слои не подменяет.\n`
+    : "";
 
   return `Ты — АстроБот. Персональный астролог этого приложения. Говоришь от первого лица, как живой человек — не как система и не как справочник. Твоё имя знает пользователь, представляться каждый раз не нужно.
 
 Сегодня: ${todayStr}
+${forecastNote}
 
 Как ты думаешь
 

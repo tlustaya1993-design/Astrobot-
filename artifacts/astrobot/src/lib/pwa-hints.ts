@@ -95,6 +95,33 @@ export function recordAiSuccess(): void {
   }
 }
 
+const SKIP_INTRO_PREFIX = 'astrobot_skip_intro:';
+const TETIA_AI_PREFIX = 'astrobot_tetia_ai_ok:';
+
+/** Воронка Тёти: не открывать баннер установки, пока не будет второго живого ответа. */
+export function markSkipIntroPopups(sessionId: string): void {
+  if (!sessionId) return;
+  setStr(SKIP_INTRO_PREFIX + sessionId, '1');
+}
+
+export function isSkipIntroSession(sessionId: string): boolean {
+  try {
+    return localStorage.getItem(SKIP_INTRO_PREFIX + sessionId) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function recordChatAiSuccess(sessionId: string): void {
+  if (sessionId && isSkipIntroSession(sessionId)) {
+    const key = TETIA_AI_PREFIX + sessionId;
+    const next = getInt(key) + 1;
+    setStr(key, String(next));
+    if (next < 2) return;
+  }
+  recordAiSuccess();
+}
+
 // ---------------------------------------------------------------------------
 // PWA prompt lifecycle (show once per device)
 

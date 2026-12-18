@@ -77,6 +77,11 @@ export async function mergeAnonymousSessionInto(
         consentVersion: usersTable.consentVersion,
         consentIp: usersTable.consentIp,
         consentUserAgent: usersTable.consentUserAgent,
+        telegramId: usersTable.telegramId,
+        telegramUsername: usersTable.telegramUsername,
+        source: usersTable.source,
+        skipIntroPopups: usersTable.skipIntroPopups,
+        introConversationId: usersTable.introConversationId,
       })
       .from(usersTable)
       .where(eq(usersTable.sessionId, sourceSessionId))
@@ -105,6 +110,11 @@ export async function mergeAnonymousSessionInto(
         consentVersion: usersTable.consentVersion,
         consentIp: usersTable.consentIp,
         consentUserAgent: usersTable.consentUserAgent,
+        telegramId: usersTable.telegramId,
+        telegramUsername: usersTable.telegramUsername,
+        source: usersTable.source,
+        skipIntroPopups: usersTable.skipIntroPopups,
+        introConversationId: usersTable.introConversationId,
       })
       .from(usersTable)
       .where(eq(usersTable.sessionId, destinationSessionId))
@@ -124,6 +134,13 @@ export async function mergeAnonymousSessionInto(
     const creditDelta = Math.max(0, source.requestsBalance ?? 0);
     const usedDelta = Math.max(0, source.requestsUsed ?? 0);
     const adoptBirthFromSource = !destination.birthDate && !!source.birthDate;
+    const adoptTelegramId = !destination.telegramId && !!source.telegramId;
+    if (adoptTelegramId) {
+      await tx
+        .update(usersTable)
+        .set({ telegramId: null })
+        .where(eq(usersTable.sessionId, source.sessionId));
+    }
 
     await tx
       .update(usersTable)
@@ -151,6 +168,11 @@ export async function mergeAnonymousSessionInto(
         consentVersion: destination.consentVersion ?? source.consentVersion,
         consentIp: destination.consentIp ?? source.consentIp,
         consentUserAgent: destination.consentUserAgent ?? source.consentUserAgent,
+        telegramId: destination.telegramId ?? source.telegramId,
+        telegramUsername: destination.telegramUsername ?? source.telegramUsername,
+        source: destination.source ?? source.source,
+        skipIntroPopups: destination.skipIntroPopups || source.skipIntroPopups,
+        introConversationId: destination.introConversationId ?? source.introConversationId,
         updatedAt: new Date(),
       })
       .where(eq(usersTable.sessionId, destinationSessionId));

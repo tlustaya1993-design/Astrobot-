@@ -44,6 +44,17 @@ async function applySchemaPatches(pool: Pool): Promise<void> {
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS consent_version text`);
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS consent_ip text`);
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS consent_user_agent text`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS telegram_id text`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS telegram_username text`);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS source text`);
+  await pool.query(`
+    ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS skip_intro_popups boolean NOT NULL DEFAULT false
+  `);
+  await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS intro_conversation_id integer`);
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS users_telegram_id_uidx ON users (telegram_id)
+  `);
 
   await pool.query(`
     ALTER TABLE contacts

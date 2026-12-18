@@ -9,6 +9,7 @@ import contactsRouter from "./contacts.js";
 import billingRouter from "./billing.js";
 import adminRouter from "./admin.js";
 import supportRouter from "./support.js";
+import tetiaRouter from "./integrations/tetia.js";
 import { logger } from "../lib/logger.js";
 
 const router: IRouter = Router();
@@ -23,6 +24,7 @@ router.use(contactsRouter);
 router.use("/billing", billingRouter);
 router.use("/admin", adminRouter);
 router.use("/support", supportRouter);
+router.use("/integrations", tetiaRouter);
 
 /** Ленивый mount: сбой swisseph/astrology не роняет attach всего API+SPA. */
 let astrologyRouter: IRouter | null | undefined;

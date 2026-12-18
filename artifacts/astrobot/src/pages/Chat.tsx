@@ -6,11 +6,14 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useTutorial, isTutorialDone, FRESH_ONBOARDING_KEY } from '@/context/TutorialContext';
 import { AppLayout } from '@/components/layout/AppLayout';
 import {
+  useGetMe,
   useGetOpenaiConversation,
   getGetOpenaiConversationQueryKey,
   getListOpenaiConversationsQueryKey,
 } from '@workspace/api-client-react';
 import { getAuthHeaders, getSessionId } from '@/lib/session';
+import { isSkipIntroSession, markSkipIntroPopups } from '@/lib/pwa-hints';
+import { readTetiaEntry } from '@/lib/tetia-entry';
 import { useChatStream } from '@/hooks/use-chat-stream';
 import AstroMarkdown from '@/components/chat/AstroMarkdown';
 import PeoplePanel from '@/components/chat/PeoplePanel';
@@ -222,6 +225,11 @@ export default function Chat() {
   const [postPaymentAppliedCredits, setPostPaymentAppliedCredits] = useState<number | null>(null);
   const conversationId = match && params?.id ? parseInt(params.id, 10) : undefined;
   const queryClient = useQueryClient();
+  const { data: me } = useGetMe({
+    request: { headers: getAuthHeaders() },
+  });
+  const tetiaEntry = readTetiaEntry(me);
+  const skipIntroPopups = isSkipIntroSession(getSessionId()) || tetiaEntry.skipIntro;
 
   const { data: conversation, isLoading } = useGetOpenaiConversation(
     conversationId || 0,
@@ -446,6 +454,11 @@ export default function Chat() {
   }, []);
 
   useEffect(() => {
+    if (tetiaEntry.skipIntro) markSkipIntroPopups(getSessionId());
+  }, [tetiaEntry.skipIntro]);
+
+  useEffect(() => {
+    if (skipIntroPopups) return;
     if (conversationId) return;
     if (contactsCount === null) return;
     try {
@@ -460,7 +473,7 @@ export default function Chat() {
 
     const t = window.setTimeout(() => setOnboardingPhase('step2'), 450);
     return () => window.clearTimeout(t);
-  }, [conversationId, contactsCount, isLoggedIn, onboardingPhase]);
+  }, [conversationId, contactsCount, isLoggedIn, onboardingPhase, skipIntroPopups]);
 
   useEffect(() => {
     const loadContacts = async () => {
@@ -608,6 +621,7 @@ export default function Chat() {
   // Auto-start tutorial for new users (no conversationId = fresh chat screen).
   // Defer while paywall or the home-screen guide is open.
   useEffect(() => {
+    if (skipIntroPopups) return;
     if (conversationId) return;
     if (isTutorialDone()) return;
     if (tutorialActive) return;
@@ -626,7 +640,7 @@ export default function Chat() {
       try { sessionStorage.removeItem(FRESH_ONBOARDING_KEY); } catch { /* ignore */ }
     }, delay);
     return () => window.clearTimeout(t);
-  }, [conversationId, paywallState?.open, isLoggedIn, tutorialActive, startTutorial, showPostPaymentRegisterNudge, pwaHelpOpen]);
+  }, [conversationId, paywallState?.open, isLoggedIn, tutorialActive, startTutorial, showPostPaymentRegisterNudge, pwaHelpOpen, skipIntroPopups]);
 
   // Tutorial: profile open on step 7 (регистрация); closed on steps 1–6
   useEffect(() => {
@@ -816,14 +830,14 @@ export default function Chat() {
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
     if (!inputValue.trim() || isStreaming || inputTooLong) return;
-    if (needsConsent && !acceptLegal) {
+    if (!skipIntroPopups && needsConsent && !acceptLegal) {
       toast({
         title: 'Нужно согласие',
         description: 'Отметьте галочку под полем ввода.',
       });
       return;
     }
-    if (needsConsent) {
+    if (!skipIntroPopups && needsConsent) {
       const saved = await recordConsent();
       if (!saved) {
         toast({
@@ -1469,7 +1483,7 @@ export default function Chat() {
               />
               <motion.button
                 type="submit"
-                disabled={!inputValue.trim() || isStreaming || inputTooLong || (needsConsent && !acceptLegal)}
+                disabled={!inputValue.trim() || isStreaming || inputTooLong || (!skipIntroPopups && needsConsent && !acceptLegal)}
                 onPointerDown={() => {
                   if (isStreaming || !inputValue.trim() || inputTooLong) return;
                   trySendHaptic(lastSendHapticAtRef);
@@ -1486,7 +1500,7 @@ export default function Chat() {
                 <Send className="w-4 h-4 ml-0.5" />
               </motion.button>
             </form>
-            {needsConsent && (
+            {!skipIntroPopups && needsConsent && (
               <label className="mt-2 flex items-start gap-2 px-2 text-left text-[11px] leading-snug text-muted-foreground">
                 <input
                   type="checkbox"

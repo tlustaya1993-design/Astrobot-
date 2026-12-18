@@ -2,7 +2,7 @@ import React, { createContext, useCallback, useContext, useState } from "react";
 import { useLocation } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
 import { getSessionId, getAuthHeaders } from "@/lib/session";
-import { recordAiSuccess } from "@/lib/pwa-hints";
+import { recordChatAiSuccess } from "@/lib/pwa-hints";
 import {
   createOpenaiConversation,
   getListOpenaiConversationsQueryKey,
@@ -365,7 +365,7 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
       }
 
       setFailureCount(0);
-      recordAiSuccess();
+      recordChatAiSuccess(getSessionId());
       queryClient.invalidateQueries({ queryKey: getGetOpenaiConversationQueryKey(targetId) });
     } catch (error) {
       clearRequestTimeout();

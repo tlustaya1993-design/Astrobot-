@@ -31,6 +31,15 @@ export const usersTable = pgTable("users", {
   consentVersion: text("consent_version"),
   consentIp: text("consent_ip"),
   consentUserAgent: text("consent_user_agent"),
+  /** Telegram user id из воронки Тёти. Пустые значения не уникальны. */
+  telegramId: text("telegram_id").unique(),
+  telegramUsername: text("telegram_username"),
+  /** Откуда пришёл профиль, например tetia. Обычные пользователи — null. */
+  source: text("source"),
+  /** Не показывать тур и баннер установки на старте. */
+  skipIntroPopups: boolean("skip_intro_popups").notNull().default(false),
+  /** Диалог со стартовым разбором, который нужно открыть сразу после входа. */
+  introConversationId: integer("intro_conversation_id"),
   createdAt: timestamp("created_at").notNull().defaultNow(),
   updatedAt: timestamp("updated_at").notNull().defaultNow(),
 });
