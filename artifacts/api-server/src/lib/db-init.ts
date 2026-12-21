@@ -178,6 +178,13 @@ export function startDbInitInBackground(
       } catch (err) {
         logger.warn({ err }, "Failed to start logical backup scheduler");
       }
+
+      try {
+        const { startOpenRouterBalanceAlerts } = await import("./openrouter-balance-alert.js");
+        startOpenRouterBalanceAlerts();
+      } catch (err) {
+        logger.warn({ err }, "Failed to start OpenRouter balance alerts");
+      }
     } catch (err) {
       lastError = err;
       status = "failed";

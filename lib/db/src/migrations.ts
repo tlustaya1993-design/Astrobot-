@@ -181,6 +181,12 @@ async function applySchemaPatches(pool: Pool): Promise<void> {
      ON support_tickets (intake_next_retry_at)
      WHERE intake_delivered_at IS NULL AND intake_next_retry_at IS NOT NULL`,
   );
+
+  await pool.query(`CREATE TABLE IF NOT EXISTS openrouter_balance_alerts (
+    threshold_usd integer PRIMARY KEY,
+    remaining_usd numeric NOT NULL,
+    notified_at timestamptz NOT NULL DEFAULT now()
+  )`);
 }
 
 export async function runDbMigrations(pool: Pool): Promise<void> {
