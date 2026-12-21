@@ -73,13 +73,13 @@ ${contextLines ? `Контекст:\n${contextLines}` : ""}
   }
 }
 
-async function postTelegram(text: string, parseMode?: "HTML"): Promise<void> {
+async function postTelegram(text: string, parseMode?: "HTML", chatId?: string): Promise<void> {
   const url = `https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage`;
   const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      chat_id: TELEGRAM_CHAT_ID,
+      chat_id: chatId?.trim() || TELEGRAM_CHAT_ID,
       text,
       ...(parseMode ? { parse_mode: parseMode } : {}),
     }),
@@ -94,10 +94,16 @@ async function sendToTelegram(text: string): Promise<void> {
   await postTelegram(text, "HTML");
 }
 
-/** Plain ops message. Skips when the admin bot is not configured. */
-export async function sendTelegramPlain(text: string): Promise<boolean> {
-  if (!isConfigured()) return false;
-  await postTelegram(text);
+/** Owner chat used by support. The admin chat id on prod is the bot itself. */
+export function ownerTelegramChatId(env: NodeJS.ProcessEnv = process.env): string | null {
+  return env.SUPPORT_OWNER_CHAT_ID?.trim() || env.TELEGRAM_ADMIN_CHAT_ID?.trim() || null;
+}
+
+/** Plain ops message. Skips when the bot or a destination chat is missing. */
+export async function sendTelegramPlain(text: string, chatId?: string): Promise<boolean> {
+  const target = chatId?.trim() || ownerTelegramChatId();
+  if (!TELEGRAM_BOT_TOKEN || !target) return false;
+  await postTelegram(text, undefined, target);
   return true;
 }
 

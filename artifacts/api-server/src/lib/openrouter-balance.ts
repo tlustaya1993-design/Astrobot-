@@ -28,7 +28,8 @@ export function balanceAlertsEnabled(env: NodeJS.ProcessEnv = process.env): bool
   const flag = env.OPENROUTER_BALANCE_ALERTS?.trim().toLowerCase();
   if (flag === "0" || flag === "false" || flag === "off") return false;
   if (!env.OPENROUTER_API_KEY?.trim()) return false;
-  if (!env.TELEGRAM_ADMIN_BOT_TOKEN?.trim() || !env.TELEGRAM_ADMIN_CHAT_ID?.trim()) return false;
+  if (!env.TELEGRAM_ADMIN_BOT_TOKEN?.trim()) return false;
+  if (!env.SUPPORT_OWNER_CHAT_ID?.trim() && !env.TELEGRAM_ADMIN_CHAT_ID?.trim()) return false;
   if (flag === "1" || flag === "true" || flag === "on") return true;
   return env.RAILWAY_SERVICE_NAME?.trim().toLowerCase() === "astrobot";
 }
