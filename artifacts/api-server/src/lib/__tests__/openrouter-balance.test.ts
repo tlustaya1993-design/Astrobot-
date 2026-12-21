@@ -73,6 +73,17 @@ describe("balanceAlertsEnabled", () => {
       false,
     );
   });
+
+  it("can send to the owner chat when the admin chat is unset", () => {
+    expect(
+      balanceAlertsEnabled({
+        OPENROUTER_API_KEY: "sk-or-test",
+        TELEGRAM_ADMIN_BOT_TOKEN: "token",
+        SUPPORT_OWNER_CHAT_ID: "1",
+        RAILWAY_SERVICE_NAME: "astrobot",
+      }),
+    ).toBe(true);
+  });
 });
 
 describe("messages", () => {
