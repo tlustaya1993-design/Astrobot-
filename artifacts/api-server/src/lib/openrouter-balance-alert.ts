@@ -48,11 +48,35 @@ async function release(client: PoolClient, threshold: number): Promise<void> {
   await client.query("DELETE FROM openrouter_balance_alerts WHERE threshold_usd = $1", [threshold]);
 }
 
+async function deliverBalanceAlert(text: string): Promise<boolean> {
+  const notifyUrl = process.env.SUPPORT_N8N_NOTIFY_URL?.trim();
+  if (notifyUrl) {
+    const secret = process.env.SUPPORT_BRIDGE_SECRET?.trim();
+    const chatId = process.env.SUPPORT_OWNER_CHAT_ID?.trim();
+    const res = await fetch(notifyUrl, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(secret ? { "x-support-bridge-secret": secret } : {}),
+      },
+      body: JSON.stringify({
+        text,
+        ...(chatId ? { chat_id: chatId } : {}),
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`Owner notify HTTP ${res.status}`);
+    }
+    return true;
+  }
+  return sendTelegramPlain(text);
+}
+
 async function notify(client: PoolClient, threshold: number, remaining: number, text: string): Promise<void> {
   const won = await claim(client, threshold, remaining);
   if (!won) return;
   try {
-    const sent = await sendTelegramPlain(text);
+    const sent = await deliverBalanceAlert(text);
     if (!sent) await release(client, threshold);
   } catch (err) {
     await release(client, threshold);

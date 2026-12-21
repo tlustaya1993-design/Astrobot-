@@ -28,10 +28,16 @@ export function balanceAlertsEnabled(env: NodeJS.ProcessEnv = process.env): bool
   const flag = env.OPENROUTER_BALANCE_ALERTS?.trim().toLowerCase();
   if (flag === "0" || flag === "false" || flag === "off") return false;
   if (!env.OPENROUTER_API_KEY?.trim()) return false;
-  if (!env.TELEGRAM_ADMIN_BOT_TOKEN?.trim()) return false;
-  if (!env.SUPPORT_OWNER_CHAT_ID?.trim() && !env.TELEGRAM_ADMIN_CHAT_ID?.trim()) return false;
+  if (!balanceAlertCanDeliver(env)) return false;
   if (flag === "1" || flag === "true" || flag === "on") return true;
   return env.RAILWAY_SERVICE_NAME?.trim().toLowerCase() === "astrobot";
+}
+
+/** Support bot already reaches the owner. The admin bot is blocked there. */
+export function balanceAlertCanDeliver(env: NodeJS.ProcessEnv = process.env): boolean {
+  if (env.SUPPORT_N8N_NOTIFY_URL?.trim()) return true;
+  if (!env.TELEGRAM_ADMIN_BOT_TOKEN?.trim()) return false;
+  return Boolean(env.SUPPORT_OWNER_CHAT_ID?.trim() || env.TELEGRAM_ADMIN_CHAT_ID?.trim());
 }
 
 export function formatUsd(amount: number): string {
