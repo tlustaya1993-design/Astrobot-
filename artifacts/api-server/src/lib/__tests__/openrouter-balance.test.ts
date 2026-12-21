@@ -74,6 +74,16 @@ describe("balanceAlertsEnabled", () => {
     );
   });
 
+  it("can deliver through the support notify webhook", () => {
+    expect(
+      balanceAlertsEnabled({
+        OPENROUTER_API_KEY: "sk-or-test",
+        SUPPORT_N8N_NOTIFY_URL: "https://example.test/notify",
+        RAILWAY_SERVICE_NAME: "astrobot",
+      }),
+    ).toBe(true);
+  });
+
   it("can send to the owner chat when the admin chat is unset", () => {
     expect(
       balanceAlertsEnabled({
