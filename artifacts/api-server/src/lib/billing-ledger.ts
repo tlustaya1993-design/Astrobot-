@@ -59,6 +59,7 @@ export async function commitMessageSend(
         owner.requestsBalance,
         params.requestCost,
         owner.email,
+        owner.freeRequestsLimit,
       )
     ) {
       throw new InsufficientBalanceError();
@@ -79,6 +80,7 @@ export async function commitMessageSend(
       owner.requestsUsed,
       params.requestCost,
       owner.email,
+      owner.freeRequestsLimit,
     );
     const freeUnits = unlimited ? params.requestCost : params.requestCost - paidUnits;
 

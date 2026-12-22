@@ -6,6 +6,7 @@ import { format } from 'date-fns';
 import { ru } from 'date-fns/locale';
 import { DEFAULT_AVATAR, type AvatarConfig } from '@/components/ui/AstroAvatar';
 import { SynastryRowAvatars } from '@/components/chat/SynastryRowAvatars';
+import type { OpenaiConversationContactAvatarConfig } from '@workspace/api-client-react';
 import { MENU_EASE, conversationRowSurfaceStyle } from '@/components/chat/menu/ChatMenuPrimitives';
 
 export type ConversationListItem = {
@@ -14,7 +15,7 @@ export type ConversationListItem = {
   createdAt: string;
   contactId?: number | null;
   contactName?: string | null;
-  contactAvatarConfig?: AvatarConfig | null;
+  contactAvatarConfig?: OpenaiConversationContactAvatarConfig | null;
 };
 
 type Props = {

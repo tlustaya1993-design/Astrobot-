@@ -427,6 +427,58 @@ html.flat-bg-test::after {
   box-shadow: 0 0 60px rgba(140, 90, 255, 0.15);
 }
 
+@media (max-height: 640px) {
+  .chat-hero-welcome {
+    display: none;
+  }
+}
+
+@media (max-width: 360px) {
+  .chat-returning-home [data-tutorial-id="forecast-card"] {
+    display: none;
+  }
+
+  .chat-returning-saved {
+    padding-top: 0.5rem;
+    padding-bottom: 0.5rem;
+  }
+}
+
+@media (max-height: 500px) {
+  .chat-returning-home [data-tutorial-id="forecast-card"],
+  .chat-returning-copy,
+  .chat-returning-title,
+  .chat-returning-saved-question,
+  .chat-returning-continue-date {
+    display: none;
+  }
+
+  .chat-returning-panel {
+    padding-top: 0;
+  }
+
+  .chat-returning-actions {
+    flex-direction: row;
+    gap: 0.4rem;
+  }
+
+  .chat-returning-actions > button {
+    flex: 1 1 0;
+    padding-top: 0.45rem;
+    padding-bottom: 0.45rem;
+  }
+
+  .chat-returning-saved {
+    margin-bottom: 0.4rem;
+    padding-top: 0.4rem;
+    padding-bottom: 0.4rem;
+  }
+
+  .chat-returning-saved-date {
+    margin-top: 0.1rem;
+  }
+}
+
 .chat-compat-chip {
   box-shadow: 0 0 16px rgba(120, 70, 255, 0.18);
 }
@@ -439,8 +491,8 @@ html.flat-bg-test::after {
 
 .chat-quick-prompt-chip--starter {
   height: auto;
-  min-height: 40px;
-  padding: 10px 16px;
+  min-height: 34px;
+  padding: 8px 12px;
   border-radius: 12px;
   white-space: nowrap;
 }
@@ -467,6 +519,10 @@ html.flat-bg-test::after {
 .chat-quick-prompt-chip:hover {
   background: rgba(255, 220, 100, 0.11);
   border-color: rgba(200, 160, 50, 0.65);
+}
+
+.chat-quick-prompt-chip.chat-quick-prompt-chip--starter {
+  font-size: 13px;
 }
 
 .chat-follow-up-chip {

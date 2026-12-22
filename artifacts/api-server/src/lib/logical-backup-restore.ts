@@ -115,7 +115,7 @@ export async function downloadLogicalBackup(
   return payload;
 }
 
-async function restorePayload(client: PoolClient, backup: LogicalBackupPayload) {
+export async function restorePayload(client: PoolClient, backup: LogicalBackupPayload) {
   const contactIdMap = new Map<number, number>();
   const conversationIdMap = new Map<number, number>();
   const ticketIdMap = new Map<number, number>();
@@ -129,7 +129,8 @@ async function restorePayload(client: PoolClient, backup: LogicalBackupPayload) 
           requests_balance, requests_used, is_test,
           consent_accepted_at, consent_version, consent_ip, consent_user_agent,
           created_at, updated_at,
-          telegram_id, telegram_username, source, skip_intro_popups, intro_conversation_id
+          telegram_id, telegram_username, source, skip_intro_popups, intro_conversation_id,
+          free_requests_limit
         ) VALUES (
           $1,$2,$3,$4,$5,$6,COALESCE($7,false),
           $8,$9,$10,$11,$12,COALESCE($13,'ru'),COALESCE($14,false),
@@ -137,7 +138,7 @@ async function restorePayload(client: PoolClient, backup: LogicalBackupPayload) 
           COALESCE($19,0),COALESCE($20,0),COALESCE($21,false),
           $22,$23,$24,$25,
           COALESCE($26,NOW()),COALESCE($27,NOW()),
-          $28,$29,$30,COALESCE($31,false),$32
+          $28,$29,$30,COALESCE($31,false),$32,$33
         )
         ON CONFLICT (session_id) DO UPDATE SET
           email = COALESCE(EXCLUDED.email, users.email),
@@ -203,6 +204,7 @@ async function restorePayload(client: PoolClient, backup: LogicalBackupPayload) 
         row.source,
         row.skip_intro_popups,
         row.intro_conversation_id,
+        row.free_requests_limit ?? null, // Old backups predate web quotas; conflicts keep the live quota.
       ],
     );
   }

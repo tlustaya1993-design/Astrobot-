@@ -458,7 +458,7 @@ export default function ProfileSheet({
                       )}
                       {!profile?.isUnlimited && profile?.freeRemaining != null && (
                         <p className="mt-0.5 text-xs text-muted-foreground">
-                          Бесплатно: {profile.freeRemaining}/{profile.freeLimit ?? 5}
+                          Бесплатно: {profile.freeRemaining}{profile.freeLimit != null && `/${profile.freeLimit}`}
                         </p>
                       )}
                       {remainingRequests != null && (

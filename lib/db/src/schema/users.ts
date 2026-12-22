@@ -2,6 +2,8 @@ import { pgTable, serial, text, boolean, timestamp, doublePrecision, integer } f
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 
+export const NEW_WEB_FREE_LIMIT = 3;
+
 export const usersTable = pgTable("users", {
   id: serial("id").primaryKey(),
   sessionId: text("session_id").notNull().unique(),
@@ -26,6 +28,9 @@ export const usersTable = pgTable("users", {
   toneFamiliarityLevel: text("tone_familiarity_level"),
   requestsBalance: integer("requests_balance").notNull().default(0),
   requestsUsed: integer("requests_used").notNull().default(0),
+  // Only new Drizzle inserts get the web quota. NULL retains the configured
+  // legacy/Tetia quota, including on old databases and pre-quota restores.
+  freeRequestsLimit: integer("free_requests_limit").$defaultFn(() => NEW_WEB_FREE_LIMIT),
   isTest: boolean("is_test").notNull().default(false),
   consentAcceptedAt: timestamp("consent_accepted_at"),
   consentVersion: text("consent_version"),
@@ -46,6 +51,7 @@ export const usersTable = pgTable("users", {
 
 export const insertUserSchema = createInsertSchema(usersTable).omit({
   id: true,
+  freeRequestsLimit: true,
   createdAt: true,
   updatedAt: true,
 });

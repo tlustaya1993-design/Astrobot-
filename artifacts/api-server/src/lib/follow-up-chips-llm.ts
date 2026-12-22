@@ -1,8 +1,8 @@
 import {
-  anthropic,
   hasClaudeProvider,
   resolveClaudeModelId,
 } from "@workspace/integrations-anthropic-ai";
+import { meteredClaudeMessage } from "./metered-model.js";
 import { logger } from "./logger.js";
 
 /** Haiku — как память; не списывает запросы пользователя. */
@@ -190,7 +190,7 @@ ${truncateForPrompt(userText, MAX_PROMPT_INPUT_CHARS)}
 Ответ ассистента:
 ${truncateForPrompt(assistantText, MAX_PROMPT_INPUT_CHARS)}`;
 
-    const response = await anthropic.messages.create({
+    const response = await meteredClaudeMessage("follow_up_chips", {
       model: FOLLOW_UP_CHIPS_MODEL,
       max_tokens: 280,
       temperature: 0.3,

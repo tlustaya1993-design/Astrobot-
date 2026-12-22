@@ -47,7 +47,7 @@ export default function HistoryDrawer({ open, onClose, onLoginClick }: Props) {
 
   const { data: conversations, isLoading } = useListOpenaiConversations({
     request: { headers: getAuthHeaders() },
-    query: { enabled: open },
+    query: { queryKey: getListOpenaiConversationsQueryKey(), enabled: open },
   });
   const hasConversations = (conversations?.length ?? 0) > 0;
 

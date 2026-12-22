@@ -2,7 +2,7 @@ import { Router, type IRouter, type Request } from "express";
 import { db, usersTable } from "@workspace/db";
 import { eq } from "drizzle-orm";
 import { normalizeAvatarConfig, parseAvatarJson } from "../lib/avatar-config.js";
-import { FREE_REQUESTS_LIMIT, isUnlimitedEmail } from "../lib/billing-policy.js";
+import { getQuotaSummary } from "../lib/billing-policy.js";
 import { logger } from "../lib/logger.js";
 
 const router: IRouter = Router();
@@ -55,18 +55,11 @@ function chartSignature(slice: ReturnType<typeof pickChartSlice>) {
 }
 
 function toApiUser(row: UserRow) {
-  const { passwordHash: _, avatarJson, consentIp: _ip, consentUserAgent: _ua, ...rest } = row;
-  const requestsUsed = Math.max(0, rest.requestsUsed ?? 0);
-  const requestsBalance = Math.max(0, rest.requestsBalance ?? 0);
-  const freeRemaining = Math.max(0, FREE_REQUESTS_LIMIT - requestsUsed);
-  const isUnlimited = isUnlimitedEmail(rest.email);
+  const { passwordHash: _, avatarJson, consentIp: _ip, consentUserAgent: _ua, freeRequestsLimit: _quota, ...rest } = row;
   return {
     ...rest,
     avatarConfig: parseAvatarJson(avatarJson),
-    freeRemaining,
-    freeLimit: FREE_REQUESTS_LIMIT,
-    isUnlimited,
-    remaining: isUnlimited ? Number.MAX_SAFE_INTEGER : freeRemaining + requestsBalance,
+    ...getQuotaSummary(row),
   };
 }
 

@@ -29,7 +29,12 @@ function toAvatarConfig(
   raw: OpenaiConversationContactAvatarConfig | null | undefined,
 ): AvatarConfig | null {
   if (!raw || typeof raw !== 'object') return null;
-  return { ...DEFAULT_AVATAR, ...raw };
+  const { archetype, ...colors } = raw;
+  return {
+    ...DEFAULT_AVATAR, ...colors,
+    archetype: archetype === 'mage' || archetype === 'cosmonaut' || archetype === 'galactic'
+      ? archetype : DEFAULT_AVATAR.archetype,
+  };
 }
 
 type Props = {

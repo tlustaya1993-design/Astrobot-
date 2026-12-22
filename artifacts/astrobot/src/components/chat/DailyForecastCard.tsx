@@ -1,78 +1,66 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { ChevronDown, ChevronUp } from 'lucide-react';
-import { getAuthHeaders, getSessionId } from '@/lib/session';
-import AstroMarkdown from '@/components/chat/AstroMarkdown';
-
-interface ForecastData {
-  date: string;
-  text: string;
-  moonPhase: { name: string; emoji: string };
-}
+import { useEdition } from '@/hooks/use-edition';
 
 interface Props {
   onAskQuestion?: (question: string) => void;
-}
-
-function getToday(): string {
-  return new Date().toISOString().slice(0, 10);
+  /** First screen after onboarding: show the already fetched forecast opened. */
+  defaultExpanded?: boolean;
+  /** After onboarding, keep a short error and retry instead of hiding the card. */
+  showErrorState?: boolean;
+  /** First screen already has starter prompts under the composer. */
+  showFollowUps?: boolean;
 }
 
 function formatDate(dateStr: string): string {
   return new Date(dateStr + 'T12:00:00Z').toLocaleDateString('ru-RU', {
-    weekday: 'long', day: 'numeric', month: 'long'
+    weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC',
   });
 }
 
-export default function DailyForecastCard({ onAskQuestion }: Props) {
-  const [data, setData] = useState<ForecastData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [expanded, setExpanded] = useState(false);
-  const [error, setError] = useState(false);
+export default function DailyForecastCard({
+  onAskQuestion,
+  defaultExpanded = false,
+  showErrorState = false,
+  showFollowUps = true,
+}: Props) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
+  const { data, isFetching: loading, isError: error, refetch: loadForecast } = useEdition(expanded);
 
-  useEffect(() => {
-    // Scope cache by session so account switches in the same tab cannot leak forecasts.
-    const cacheKey = `daily-forecast-${getSessionId()}-${getToday()}`;
-    const cached = sessionStorage.getItem(cacheKey);
-    if (cached) {
-      try {
-        const parsed = JSON.parse(cached) as Partial<ForecastData>;
-        if (typeof parsed?.text === 'string' && parsed?.moonPhase?.emoji) {
-          setData(parsed as ForecastData);
-          setLoading(false);
-          return;
-        }
-      } catch (err) {
-        console.warn('daily forecast cache parse failed', err);
-        sessionStorage.removeItem(cacheKey);
-      }
-    }
+  // The compact chat entry shouldn't generate an unread issue.
+  if (!expanded && !data) {
+    return <button className="mb-2 w-full rounded-xl border border-primary/20 p-2 text-xs text-primary"
+      onClick={() => setExpanded(true)}>Прогноз на сегодня · Развернуть</button>;
+  }
 
-    fetch(`${import.meta.env.BASE_URL}api/openai/daily-forecast`, {
-      headers: getAuthHeaders(),
-    })
-      .then(async (r) => {
-        const d = (await r.json()) as Partial<ForecastData>;
-        if (!r.ok || typeof d?.text !== 'string' || !d?.moonPhase?.emoji) {
-          setError(true);
-          return;
-        }
-        const payload: ForecastData = {
-          date: d.date ?? getToday(),
-          text: d.text,
-          moonPhase: {
-            name: d.moonPhase?.name ?? '',
-            emoji: d.moonPhase.emoji,
-          },
-        };
-        setData(payload);
-        sessionStorage.setItem(cacheKey, JSON.stringify(payload));
-      })
-      .catch(() => setError(true))
-      .finally(() => setLoading(false));
-  }, []);
-
-  if (error || (!loading && (!data || !data.moonPhase))) return null;
+  if (error || (!loading && (!data || !data.moonPhase))) {
+    if (!showErrorState && !expanded) return null;
+    return (
+      <motion.div
+        initial={{ opacity: 0, y: -8 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.4, ease: 'easeOut' }}
+        className="mx-auto w-full max-w-md mb-3"
+      >
+        <div className="rounded-2xl border border-primary/20 bg-gradient-to-br from-card via-card/95 to-secondary/30 shadow-[0_0_20px_rgba(212,175,55,0.07)] px-3.5 py-2.5 space-y-2">
+          <p className="text-[11px] text-primary/70 font-medium tracking-wide uppercase leading-none">
+            Прогноз на сегодня
+          </p>
+          <p className="text-[13px] text-muted-foreground leading-relaxed">
+            Прогноз сейчас не загрузился. Можно сразу задать вопрос ниже.
+          </p>
+          <button
+            type="button"
+            onClick={() => loadForecast()}
+            className="text-xs px-3 py-1.5 rounded-full bg-primary/10 border border-primary/20 text-primary/80 hover:bg-primary/20 hover:text-primary transition-colors"
+          >
+            Повторить
+          </button>
+        </div>
+      </motion.div>
+    );
+  }
 
   // Strip leading markdown headings (# Title) and trim
   const cleanText = data?.text
@@ -88,24 +76,24 @@ export default function DailyForecastCard({ onAskQuestion }: Props) {
       initial={{ opacity: 0, y: -8 }}
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.4, ease: 'easeOut' }}
-      className="mx-auto w-full max-w-md mb-4"
+      className="mx-auto w-full max-w-md mb-3"
     >
       <div className="rounded-2xl border border-primary/20 bg-gradient-to-br from-card via-card/95 to-secondary/30 shadow-[0_0_20px_rgba(212,175,55,0.07)] overflow-hidden">
         {/* Header */}
         <button
           onClick={() => setExpanded(!expanded)}
-          className="w-full flex items-center justify-between px-4 py-2.5 hover:bg-white/[0.03] transition-colors"
+          className="w-full flex items-center justify-between px-3.5 py-2 hover:bg-white/[0.03] transition-colors"
         >
           <div className="flex items-center gap-2">
-            <span className="text-lg leading-none">
+            <span className="text-base leading-none">
               {loading ? '🌙' : (data?.moonPhase?.emoji ?? '✨')}
             </span>
             <div className="text-left">
-              <p className="text-xs text-primary/70 font-medium tracking-wide uppercase leading-none mb-0.5">
+              <p className="text-[11px] text-primary/70 font-medium tracking-wide uppercase leading-none mb-0.5">
                 Прогноз на сегодня
               </p>
               {data && (
-                <p className="text-xs text-muted-foreground leading-none">
+                <p className="text-[11px] text-muted-foreground leading-none">
                   {data.moonPhase?.name && `${data.moonPhase.name} · `}{formatDate(data.date)}
                 </p>
               )}
@@ -129,16 +117,22 @@ export default function DailyForecastCard({ onAskQuestion }: Props) {
               transition={{ duration: 0.25 }}
               className="overflow-hidden"
             >
-              <div className="px-4 pb-3 space-y-2 border-t border-white/5 pt-3">
+              <div className="px-3.5 pb-2.5 space-y-1.5 border-t border-white/5 pt-2.5">
                 {sentences.map((s, i) => (
-                  <p key={i} className="text-sm text-foreground/80 leading-relaxed">
+                  <p key={i} className="text-[13px] text-foreground/85 leading-snug">
                     {s}
                   </p>
                 ))}
+                {data?.basis?.length ? (
+                  <details className="text-xs text-muted-foreground">
+                    <summary className="cursor-pointer text-primary">Почему так?</summary>
+                    {data.basis.map(line => <p key={line}>{line}</p>)}
+                  </details>
+                ) : null}
 
                 {/* Quick follow-up prompts */}
-                {onAskQuestion && (
-                  <div className="flex flex-wrap gap-1.5 pt-2">
+                {onAskQuestion && showFollowUps && (
+                  <div className="flex flex-wrap gap-1.5 pt-1.5">
                     {[
                       "Расскажи подробнее о сегодняшней энергии",
                       "Что мне стоит сделать сегодня?",
@@ -147,7 +141,7 @@ export default function DailyForecastCard({ onAskQuestion }: Props) {
                       <button
                         key={i}
                         onClick={() => { onAskQuestion(q); setExpanded(false); }}
-                        className="text-xs px-3 py-1.5 rounded-full bg-primary/10 border border-primary/20 text-primary/80 hover:bg-primary/20 hover:text-primary transition-colors"
+                        className="text-[11px] px-2.5 py-1 rounded-full bg-primary/10 border border-primary/20 text-primary/80 hover:bg-primary/20 hover:text-primary transition-colors"
                       >
                         {q}
                       </button>

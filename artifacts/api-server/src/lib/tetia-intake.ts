@@ -1,9 +1,14 @@
+import { FREE_REQUESTS_LIMIT } from "./billing-policy.js";
+
+const plural = new Intl.PluralRules("ru").select(FREE_REQUESTS_LIMIT);
+const freeRequests = plural === "one" ? "бесплатный запрос"
+  : plural === "few" ? "бесплатных запроса" : "бесплатных запросов";
 export const TETIA_YEAR_FOOTNOTE =
-  "Разбор подготовлен на основе базовых транзитов 2027 года. Чтобы уточнить конкретные даты, сферы и вопросы, в этом чате доступны 5 бесплатных запросов.";
+  `Разбор подготовлен на основе базовых транзитов 2027 года. Чтобы уточнить конкретные даты, сферы и вопросы, в этом чате ${plural === "one" ? "доступен" : "доступны"} ${FREE_REQUESTS_LIMIT} ${freeRequests}.`;
 
 export function ensureYearReadingFootnote(text: string): string {
   const trimmed = text.trim();
-  if (/5 бесплатн/i.test(trimmed)) return trimmed;
+  if (new RegExp(`\\b${FREE_REQUESTS_LIMIT}\\s+бесплатн`, "i").test(trimmed)) return trimmed;
   return `${trimmed}\n\n${TETIA_YEAR_FOOTNOTE}`;
 }
 

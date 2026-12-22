@@ -1,0 +1,179 @@
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { PGlite } from "@electric-sql/pglite";
+import { pgcrypto } from "@electric-sql/pglite/contrib/pgcrypto";
+import { drizzle } from "drizzle-orm/pglite";
+import { eq } from "drizzle-orm";
+import type { IRouter, Request, Response } from "express";
+import {
+  conversations, db, ensureBootstrapSchema, pool, runDbMigrations, usersTable,
+} from "@workspace/db";
+import billing from "../../routes/billing.js";
+import admin from "../../routes/admin.js";
+import users from "../../routes/users.js";
+import tetia from "../../routes/integrations/tetia.js";
+import { ensureYearReadingFootnote } from "../tetia-intake.js";
+import { canAffordRequest, getQuotaSummary } from "../billing-policy.js";
+import { commitMessageSend, compensateMessageCharge, InsufficientBalanceError } from "../billing-ledger.js";
+import { mergeAnonymousSessionInto } from "../merge-anonymous-session.js";
+import { restorePayload } from "../logical-backup-restore.js";
+
+vi.hoisted(() => {
+  vi.stubEnv("FREE_REQUESTS_QUOTA", "7");
+  vi.stubEnv("BOT_API_SECRET", "local-test");
+  vi.stubEnv("ADMIN_EMAILS", "admin@example.org");
+  vi.stubEnv("UNLIMITED_REQUEST_EMAILS", "unlimited@example.org");
+});
+vi.mock("@workspace/db", async (importOriginal) => {
+  const schema = await importOriginal<typeof import("@workspace/db")>();
+  const client = new PGlite({ extensions: { pgcrypto } });
+  return { ...schema, pool: client, db: drizzle(client) };
+});
+vi.mock("../../routes/auth.js", () => ({ JWT_SECRET: "local-test" }));
+vi.mock("../../routes/openai/conversations.js", () => ({ safeBuildSystemPrompt: vi.fn() }));
+vi.mock("../ai-rate-limit.js", () => ({ hasRedis: false, pingRedis: vi.fn() }));
+vi.mock("../tetia-intake.js", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../tetia-intake.js")>(),
+  geocodeBirthCity: async () => ({ label: "Москва", lat: 55.75, lng: 37.62 }),
+}));
+vi.mock("../tetia-year-reading.js", () => ({ generateTetiaYearReading: async () => "2027" }));
+
+// Exercise Express handlers directly, without a listening server or any external services.
+function request(router: IRouter, url: string, sessionId: string, body?: object) {
+  return new Promise<unknown>((resolve, reject) => {
+    const req = {
+      method: body ? "POST" : "GET", url, sessionId, body,
+      headers: { authorization: "Bearer local-test", host: "example.org" },
+      ...(router === admin && { authEmail: "admin@example.org", query: { email: "web@example.org" } }),
+    } as unknown as Request;
+    const res = { json: resolve, status: () => res } as unknown as Response;
+    router(req, res, reject);
+  });
+}
+
+async function profile(sessionId: string) {
+  const [row] = await db.select().from(usersTable).where(eq(usersTable.sessionId, sessionId));
+  return row;
+}
+
+beforeAll(async () => {
+  if (!(pool instanceof PGlite)) throw new Error("Quota tests require an isolated PGlite instance");
+  await ensureBootstrapSchema(pool!);
+  // Recreate the previous schema after checking that bootstrap provided the column.
+  await pool!.query("ALTER TABLE users DROP COLUMN free_requests_limit");
+  await pool!.query("INSERT INTO users (session_id, requests_used, requests_balance) VALUES ('old', 4, 12)");
+  await runDbMigrations(pool!);
+}, 30_000);
+
+afterAll(async () => {
+  await (pool as unknown as PGlite).close();
+  vi.unstubAllEnvs();
+});
+
+describe("profile-specific free units", () => {
+  it("keeps old usage, paid balance and configured allowance through migration", async () => {
+    const old = await profile("old");
+    expect(old).toMatchObject({ freeRequestsLimit: null, requestsUsed: 4, requestsBalance: 12 });
+    for (const response of [await request(users, "/me", "old"), await request(billing, "/credits", "old")]) {
+      expect(response).toMatchObject({ freeLimit: 7, freeRemaining: 3, remaining: 15 });
+    }
+  });
+
+  it("reports three before and after lazy web creation, without adding paid credits", async () => {
+    const expected = { freeLimit: 3, freeRemaining: 3, remaining: 3 };
+    expect(await request(billing, "/credits", "web")).toMatchObject(expected);
+    expect(await request(users, "/me", "web")).toMatchObject(expected);
+    expect(await profile("web")).toMatchObject({ freeRequestsLimit: 3, requestsBalance: 0 });
+    expect(await request(billing, "/credits", "web")).toMatchObject(expected);
+  });
+
+  it("reports the same free limit and remaining units to admins", async () => {
+    await db.insert(usersTable).values([
+      { sessionId: "admin", email: "admin@example.org" },
+      { sessionId: "web-target", email: "web@example.org", requestsUsed: 2, requestsBalance: 6 },
+    ]);
+    expect(await request(admin, "/users", "admin")).toMatchObject({
+      user: { freeLimit: 3, freeRemaining: 1, remaining: 7 },
+    });
+  });
+
+  it("keeps unlimited access after exhausting the web allowance", async () => {
+    const email = "unlimited@example.org";
+    await db.insert(usersTable).values({ sessionId: "unlimited", email, requestsUsed: 10 });
+    expect(canAffordRequest(10, 0, 3, email, 3)).toBe(true);
+    expect(await request(users, "/me", "unlimited")).toMatchObject({
+      isUnlimited: true, remaining: Number.MAX_SAFE_INTEGER,
+    });
+  });
+
+  it.each([1, 2, 3])("applies the same %i-unit boundary before and inside the locked charge", async (cost) => {
+    const sessionId = `cost-${cost}`;
+    const [conversation] = await db.insert(conversations).values({ sessionId, title: "test" }).returning();
+    const send = (requestCost: number) => commitMessageSend({
+      sessionId, requestCost, conversationId: conversation.id, content: "test",
+    });
+    // The ledger itself can be the first writer for this profile.
+    expect(await send(cost)).toMatchObject({ freeUnits: cost, paidUnits: 0 });
+    const owner = await profile(sessionId);
+    expect(getQuotaSummary(owner).freeRemaining).toBe(3 - cost);
+    expect(canAffordRequest(cost, 0, 4 - cost, null, owner.freeRequestsLimit)).toBe(false);
+    await expect(send(4 - cost)).rejects.toBeInstanceOf(InsufficientBalanceError);
+    if (cost < 3) await send(3 - cost);
+    await expect(send(1)).rejects.toBeInstanceOf(InsufficientBalanceError);
+    expect(await profile(sessionId)).toMatchObject({ requestsUsed: 3, requestsBalance: 0 });
+  });
+
+  it("charges only the paid shortfall and refunds the exact split", async () => {
+    const sessionId = "mixed";
+    await db.insert(usersTable).values({ sessionId, requestsUsed: 2, requestsBalance: 11 });
+    const [conversation] = await db.insert(conversations).values({ sessionId, title: "test" }).returning();
+    const charge = await commitMessageSend({ sessionId, requestCost: 3, conversationId: conversation.id, content: "test" });
+    expect(charge).toMatchObject({ freeUnits: 1, paidUnits: 2 });
+    expect(await profile(sessionId)).toMatchObject({ requestsBalance: 9, requestsUsed: 5 });
+    expect(await compensateMessageCharge(charge, sessionId, "test")).toBe(true);
+    expect(await profile(sessionId)).toMatchObject({ requestsBalance: 11, requestsUsed: 2, freeRequestsLimit: 3 });
+  });
+
+  it.each([null, 3])("preserves destination quota %s and carries usage and paid credits only once", async (limit) => {
+    const sessionId = `dest-${limit}`;
+    const guest = `guest-${limit}`;
+    await db.insert(usersTable).values([
+      { sessionId, freeRequestsLimit: limit, requestsUsed: 2, requestsBalance: 10 },
+      { sessionId: guest, freeRequestsLimit: limit === null ? 3 : null, requestsUsed: 1, requestsBalance: 4 },
+    ]);
+    expect(await mergeAnonymousSessionInto(sessionId, guest)).toBe(true);
+    expect(await mergeAnonymousSessionInto(sessionId, guest)).toBe(false);
+    const owner = await profile(sessionId);
+    expect(owner).toMatchObject({ freeRequestsLimit: limit, requestsUsed: 3, requestsBalance: 14 });
+    expect(getQuotaSummary(owner).freeRemaining).toBe(limit === null ? 4 : 0);
+  });
+
+  it("keeps Tetia on the configured quota, including repeat intake", async () => {
+    const note = ensureYearReadingFootnote("2027");
+    expect(note).toContain("7 бесплатных запросов");
+    expect(ensureYearReadingFootnote(note)).toBe(note);
+    const payload = { telegram_id: "42", birth_date: "1991-03-14", birth_time: null, birth_city: "Москва" };
+    expect(await request(tetia, "/tetia-onboarding", "", payload)).toMatchObject({ success: true });
+    const [owner] = await db.select().from(usersTable).where(eq(usersTable.telegramId, "42"));
+    expect(owner).toMatchObject({ source: "tetia", freeRequestsLimit: null, requestsBalance: 0 });
+    const charge = await commitMessageSend({
+      sessionId: owner.sessionId, conversationId: owner.introConversationId!, requestCost: 3, content: "test",
+    });
+    expect(charge.paidUnits).toBe(0);
+    await request(tetia, "/tetia-onboarding", "", payload);
+    expect(await request(users, "/me", owner.sessionId)).toMatchObject({ freeLimit: 7, freeRemaining: 4 });
+  });
+
+  it("restores legacy and web cohorts without overriding an existing profile", async () => {
+    await restorePayload(pool as unknown as Parameters<typeof restorePayload>[0], {
+      format: "astrobot-logical-v1", createdAt: new Date().toISOString(), counts: {},
+      tables: { users: [
+        { session_id: "restored-old", requests_balance: 6, requests_used: 1 },
+        { session_id: "restored-web", free_requests_limit: 3, requests_used: 2 },
+        { session_id: "old", free_requests_limit: 3 },
+      ] },
+    });
+    expect(getQuotaSummary(await profile("restored-old"))).toMatchObject({ freeLimit: 7, remaining: 12 });
+    expect(getQuotaSummary(await profile("restored-web"))).toMatchObject({ freeLimit: 3, remaining: 1 });
+    expect(await profile("old")).toMatchObject({ freeRequestsLimit: null, requestsUsed: 4, requestsBalance: 12 });
+  });
+});

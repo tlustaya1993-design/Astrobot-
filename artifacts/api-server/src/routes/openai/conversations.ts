@@ -2,11 +2,11 @@ import { Router, type IRouter } from "express";
 import { db, conversations, messages, usersTable, contactsTable, memoriesTable } from "@workspace/db";
 import { eq, desc, and, sql } from "drizzle-orm";
 import {
-  anthropic,
   hasClaudeProvider,
   isOpenRouterProvider,
   resolveClaudeModelId,
 } from "@workspace/integrations-anthropic-ai";
+import { meteredClaudeMessage, meteredClaudeStream, meteredOpenAIStream } from "../../lib/metered-model.js";
 import { logger } from "../../lib/logger.js";
 import { sendTelegramAlert, sendN8nAlert } from "../../lib/telegram-alert.js";
 import { detectTier, checkAiThrottle, markInFlight, clearInFlight } from "../../lib/ai-rate-limit.js";
@@ -35,9 +35,7 @@ import {
   type TopicAccompanimentAnalysis,
 } from "../../lib/topic-accompaniment.js";
 import {
-  FREE_REQUESTS_LIMIT,
-  isUnlimitedUser,
-  getRemainingFreeRequests,
+  getQuotaSummary,
   canAffordRequest,
   coerceNonNegInt,
 } from "../../lib/billing-policy.js";
@@ -128,7 +126,7 @@ async function generateConversationTitle(firstMessage: string): Promise<string> 
   if (!hasAnthropicProvider()) return fallback;
 
   try {
-    const response = await anthropic.messages.create({
+    const response = await meteredClaudeMessage("title", {
       model: ANTHROPIC_MEMORY_MODEL,
       max_tokens: 48,
       temperature: 0.2,
@@ -478,6 +476,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
       email: usersTable.email,
       requestsUsed: usersTable.requestsUsed,
       requestsBalance: usersTable.requestsBalance,
+      freeRequestsLimit: usersTable.freeRequestsLimit,
     })
     .from(usersTable)
     .where(eq(usersTable.sessionId, sessionId))
@@ -491,6 +490,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
         email: usersTable.email,
         requestsUsed: usersTable.requestsUsed,
         requestsBalance: usersTable.requestsBalance,
+        freeRequestsLimit: usersTable.freeRequestsLimit,
       })
       .from(usersTable)
       .where(eq(usersTable.sessionId, sessionId))
@@ -513,16 +513,16 @@ router.post("/conversations/:id/messages", async (req, res) => {
   if (effectiveContactId && nextExtended) {
     requestCost = baseCost >= 2 ? 3 : 2;
   }
-  const remainingFree = getRemainingFreeRequests(usedBeforeCharge);
-  const isUnlimited = isUnlimitedUser(owner.email);
+  const { freeLimit, freeRemaining: remainingFree, isUnlimited } = getQuotaSummary(owner);
 
-  if (!canAffordRequest(usedBeforeCharge, balanceBefore, requestCost, owner.email)) {
+  if (!canAffordRequest(usedBeforeCharge, balanceBefore, requestCost, owner.email, freeLimit)) {
     logger.info(
-      { sessionId, usedBeforeCharge, balanceBefore, requestCost, remainingFree, freeLimit: FREE_REQUESTS_LIMIT },
+      { sessionId, usedBeforeCharge, balanceBefore, requestCost, remainingFree, freeLimit },
       "Request blocked: insufficient quota",
     );
     res.status(402).json({
-      error: `Лимит бесплатных запросов (${FREE_REQUESTS_LIMIT}) исчерпан. Пополните пакет, чтобы продолжить.`,
+      error: `Недостаточно запросов. Бесплатный лимит: ${freeLimit}. Пополните пакет, чтобы продолжить.`,
+      freeLimit,
       required: requestCost,
       balance: balanceBefore,
       freeRemaining: remainingFree,
@@ -563,11 +563,12 @@ router.post("/conversations/:id/messages", async (req, res) => {
     clearInFlight(sessionId);
     if (chargeErr instanceof InsufficientBalanceError) {
       logger.info(
-        { sessionId, usedBeforeCharge, balanceBefore, requestCost, remainingFree, freeLimit: FREE_REQUESTS_LIMIT },
+        { sessionId, usedBeforeCharge, balanceBefore, requestCost, remainingFree, freeLimit },
         "Request blocked: insufficient quota (locked)",
       );
       res.status(402).json({
-        error: `Лимит бесплатных запросов (${FREE_REQUESTS_LIMIT}) исчерпан. Пополните пакет, чтобы продолжить.`,
+        error: `Недостаточно запросов. Бесплатный лимит: ${freeLimit}. Пополните пакет, чтобы продолжить.`,
+        freeLimit,
         required: requestCost,
         balance: balanceBefore,
         freeRemaining: remainingFree,
@@ -691,7 +692,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
 
     let fullResponse = "";
     const unknownTimePreface = userProfile?.birthTimeUnknown
-      ? "Важно: время рождения указано неточно (используем 12:00), поэтому вывод по домам и точным таймингам менее конкретный.\n\n"
+      ? "Важно: время рождения неизвестно, поэтому дома, асцендент и точные тайминги я не называю как установленные факты.\n\n"
       : "";
 
     if (unknownTimePreface) {
@@ -707,13 +708,13 @@ router.post("/conversations/:id/messages", async (req, res) => {
         const responseBefore = fullResponse;
         try {
           if (hasAnthropicProvider()) {
-            const stream = anthropic.messages.stream({
+            const stream = meteredClaudeStream({
               model: ANTHROPIC_CHAT_MODEL,
               max_tokens: 8192,
               temperature: CHAT_RESPONSE_TEMPERATURE,
               system: systemPrompt,
               messages: llmMessages,
-            });
+            }, aiAttempt);
 
             for await (const event of stream) {
               if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
@@ -722,13 +723,12 @@ router.post("/conversations/:id/messages", async (req, res) => {
               }
             }
           } else {
-            const { openai } = await import("@workspace/integrations-openai-ai-server");
-            const stream = await openai.chat.completions.create({
+            const stream = meteredOpenAIStream({
               model: process.env.OPENAI_CHAT_MODEL || "gpt-4o-mini",
               temperature: CHAT_RESPONSE_TEMPERATURE,
               stream: true,
               messages: [{ role: "system", content: systemPrompt }, ...llmMessages],
-            });
+            }, aiAttempt);
 
             for await (const chunk of stream) {
               const delta = chunk.choices?.[0]?.delta?.content;
@@ -904,7 +904,7 @@ async function extractAndSaveMemories(sessionId: string, userMsg: string, assist
   if (!hasAnthropicProvider()) return;
 
   try {
-    const response = await anthropic.messages.create({
+    const response = await meteredClaudeMessage("memory", {
       model: ANTHROPIC_MEMORY_MODEL,
       max_tokens: 300,
       temperature: 0,
@@ -1118,6 +1118,7 @@ ${mem}`;
 interface BirthProfile {
   birthDate?: string | null;
   birthTime?: string | null;
+  birthTimeUnknown?: boolean | null;
   birthLat?: number | null;
   birthLng?: number | null;
   name?: string | null;
@@ -1157,15 +1158,22 @@ function buildNatalContext(profile: BirthProfile, contextLabel: string): NatalCo
       birthLng: lon,
     };
     const validation = validateNatalChart(chart, meta, contextLabel);
+    const timeUnknown = Boolean(profile.birthTimeUnknown);
 
     if (!validation.planetsValid) {
       logger.warn({ logData: validation.logData }, `[${contextLabel}] planet validation failed: ${validation.reason}`);
       return { chart, natalSection: "\n[Натальная карта не прошла расчёт — данные недоступны]\n", validation };
     }
 
-    if (!validation.housesValid) {
-      logger.warn({ logData: validation.logData }, `[${contextLabel}] house validation failed: ${validation.reason}`);
-      return { chart, natalSection: `\n${formatNatalForPrompt(chart, { omitHouses: true })}\n`, validation };
+    if (timeUnknown || !validation.housesValid) {
+      if (!validation.housesValid) {
+        logger.warn({ logData: validation.logData }, `[${contextLabel}] house validation failed: ${validation.reason}`);
+      }
+      return {
+        chart,
+        natalSection: `\n${formatNatalForPrompt(chart, { omitHouses: true })}\n`,
+        validation: timeUnknown ? { ...validation, housesValid: false, reason: validation.reason ?? `${contextLabel}: birth time unknown` } : validation,
+      };
     }
 
     return { chart, natalSection: `\n${formatNatalForPrompt(chart)}\n`, validation };
@@ -1184,11 +1192,11 @@ function calcUserData(user: UserRow, forecast?: ForecastAnchor) {
   const asOf = forecast?.asOf ?? new Date();
 
   const { chart: natalChart, natalSection, validation } = buildNatalContext(
-    { birthDate: user?.birthDate, birthTime: user?.birthTime, birthLat: user?.birthLat, birthLng: user?.birthLng, name: user?.name },
+    { birthDate: user?.birthDate, birthTime: user?.birthTime, birthTimeUnknown: user?.birthTimeUnknown, birthLat: user?.birthLat, birthLng: user?.birthLng, name: user?.name },
     "user",
   );
 
-  if (natalChart && validation.planetsValid) {
+  if (natalChart && validation.planetsValid && !user?.birthTimeUnknown) {
     const lat = user?.birthLat != null ? Number(user.birthLat) : null;
     const lon = user?.birthLng != null ? Number(user.birthLng) : null;
 
@@ -1222,7 +1230,7 @@ function calcUserData(user: UserRow, forecast?: ForecastAnchor) {
     const ephem = calcEphemeris(natalChart ?? undefined, asOf);
     ephemerisSection = `\n${formatEphemerisForPrompt(ephem, natalChart ?? undefined)}\n`;
 
-    if (natalChart && validation.planetsValid && ephem.transitAspects && ephem.transitAspects.length > 0) {
+    if (natalChart && validation.planetsValid && !user?.birthTimeUnknown && ephem.transitAspects && ephem.transitAspects.length > 0) {
       try {
         const withDates = calcTransitPerfections(ephem.transitAspects, natalChart, asOf);
         const formatted = formatTransitPerfectionsForPrompt(withDates);
@@ -1346,6 +1354,8 @@ function buildSystemPrompt(
   const warningLines: string[] = [];
   if (!userValidation.planetsValid) {
     warningLines.push("⚠️ СИСТЕМНОЕ ПРЕДУПРЕЖДЕНИЕ (пользователь): Натальная карта пользователя не прошла проверку. Не используй данные натальной карты пользователя как источник истины. Объясни, что расчёт не удался, и отвечай общими астрологическими принципами.");
+  } else if (user?.birthTimeUnknown) {
+    warningLines.push("⚠️ СИСТЕМНОЕ ПРЕДУПРЕЖДЕНИЕ (пользователь): Время рождения неизвестно. Не называй дома, управителей домов, асцендент, MC, соляр, прогрессии и точные тайминги как установленные факты. Знак Луны может быть приблизительным. Знаки остальных планет и аспекты между ними можно использовать.");
   } else if (!userValidation.housesValid) {
     warningLines.push("⚠️ СИСТЕМНОЕ ПРЕДУПРЕЖДЕНИЕ (пользователь): Дома пользователя не прошли валидацию. Не используй дома и управителей домов пользователя в ответе. Знаки, планеты и аспекты доступны и корректны.");
   }

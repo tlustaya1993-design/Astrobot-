@@ -3,7 +3,6 @@ import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useLocation } from 'wouter';
 import {
-  User,
   Sparkles,
   ArrowRight,
   ChevronLeft,
@@ -12,16 +11,21 @@ import {
   MapPin,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { DateInput } from '@/components/ui/DateInput';
 import { CityAutocomplete } from '@/components/ui/CityAutocomplete';
-import { useGetMe, useUpsertMe, UpsertUserBody } from '@workspace/api-client-react';
+import { getGetMeQueryKey, useGetMe, useUpsertMe, UpsertUserBody } from '@workspace/api-client-react';
 import { getAuthHeaders } from '@/lib/session';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/context/AuthContext';
 import { FRESH_ONBOARDING_KEY } from '@/context/TutorialContext';
 import { ONBOARDING_THEME_COLOR } from '@/lib/onboardingTheme';
 import { ConsentCheckboxText, recordConsent } from '@/components/legal/ConsentCheckbox';
+import {
+  ONBOARDING_INTENT_OPTIONS,
+  readOnboardingIntent,
+  writeOnboardingIntent,
+  type OnboardingIntent,
+} from '@/lib/onboarding-intent';
 
 const slideVariants = {
   enter: { x: 40, opacity: 0 },
@@ -30,7 +34,7 @@ const slideVariants = {
 };
 
 const ctaButtonClass =
-  'rounded-xl min-h-12 font-semibold border-0 bg-gradient-to-r from-[#c9a227] via-[#e8d18c] to-[#f4e4a8] text-[#1a1508] shadow-[0_0_28px_rgba(212,175,55,0.42),0_4px_20px_rgba(0,0,0,0.35)] hover:brightness-105 hover:shadow-[0_0_32px_rgba(212,175,55,0.5)] transition-[filter,box-shadow] disabled:opacity-50 disabled:shadow-none disabled:hover:brightness-100';
+  'rounded-xl min-h-11 text-[15px] font-semibold border-0 bg-gradient-to-r from-[#c9a227] via-[#e0c56a] to-[#edd98a] text-[#1a1508] shadow-[0_8px_20px_rgba(0,0,0,0.28)] hover:brightness-105 transition-[filter,box-shadow] disabled:opacity-50 disabled:shadow-none disabled:hover:brightness-100';
 
 function hasCitySelection(data: UpsertUserBody): boolean {
   return Boolean(
@@ -70,7 +74,7 @@ function OnboardingShell({
         className="onboarding-header relative z-20 shrink-0 bg-transparent pb-2"
         style={{ paddingTop: 'max(0.5rem, env(safe-area-inset-top, 0px))' }}
       >
-        <div className="mx-auto flex w-full max-w-sm items-center justify-between gap-3">
+        <div className="mx-auto flex w-full max-w-md items-center justify-between gap-3">
           <button
             type="button"
             onClick={onLogin}
@@ -99,27 +103,23 @@ function OnboardingShell({
                 />
               ))}
             </div>
-            <p className="text-xs text-muted-foreground/80 whitespace-nowrap">Шаг {step} из 3</p>
+            <p className="text-[11px] text-muted-foreground/80 whitespace-nowrap">Шаг {step} из 3</p>
           </div>
         </div>
       </header>
 
       <main
         className={cn(
-          'min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain px-2 flex flex-col justify-center',
+          'min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain px-2 flex flex-col justify-start',
           contentClassName,
         )}
       >
-        <div className="mx-auto my-auto w-full max-w-sm py-4">
-          <div className="relative mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full border border-primary/25 bg-secondary/90 shadow-[0_0_28px_rgba(212,175,55,0.28),inset_0_1px_0_rgba(255,255,255,0.12)] ring-2 ring-primary/20">
-            <div
-              className="pointer-events-none absolute inset-[-20%] rounded-full bg-primary/15 blur-2xl"
-              aria-hidden
-            />
+        <div className="mx-auto my-auto w-full max-w-md py-3 [@media(max-height:640px)]:my-0 [@media(max-height:640px)]:py-1">
+          <div className="relative mx-auto mb-2.5 flex h-11 w-11 items-center justify-center rounded-full border border-primary/20 bg-secondary/80 shadow-[0_0_18px_rgba(212,175,55,0.16)] [@media(max-height:640px)]:hidden">
             <div className="relative z-[1] text-primary">{icon}</div>
           </div>
-          <h1 className="text-2xl sm:text-3xl font-display font-bold text-center mb-1">{title}</h1>
-          <p className="text-muted-foreground text-center text-sm mb-4 leading-relaxed">{subtitle}</p>
+          <h1 className="text-[1.35rem] sm:text-2xl font-display font-semibold text-center mb-1 tracking-tight">{title}</h1>
+          <p className="text-muted-foreground text-center text-[13px] mb-3 leading-relaxed">{subtitle}</p>
           {children}
         </div>
       </main>
@@ -128,7 +128,7 @@ function OnboardingShell({
         className="relative z-20 shrink-0 px-2 pt-1"
         style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom, 0px))' }}
       >
-        <div className="mx-auto w-full max-w-sm">{footer}</div>
+        <div className="mx-auto w-full max-w-md">{footer}</div>
       </footer>
     </div>
   );
@@ -140,7 +140,7 @@ export default function Onboarding() {
   const { openAuthModal } = useAuth();
   const { data: me, isLoading: isMeLoading } = useGetMe({
     request: { headers: getAuthHeaders() },
-    query: { retry: 1 },
+    query: { queryKey: getGetMeQueryKey(), retry: 1 },
   });
   const [step, setStep] = useState(1);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -149,6 +149,7 @@ export default function Onboarding() {
   const [isCitySelected, setIsCitySelected] = useState(false);
   const [cityDraft, setCityDraft] = useState('');
   const [acceptLegal, setAcceptLegal] = useState(false);
+  const [intent, setIntent] = useState<OnboardingIntent | null>(() => readOnboardingIntent());
   const [formData, setFormData] = useState<UpsertUserBody>({
     name: '',
     birthDate: '',
@@ -408,6 +409,7 @@ export default function Onboarding() {
       await upsertMutation.mutateAsync({
         data: {
           ...formData,
+          name: formData.name?.trim() || undefined,
           birthTime: birthTimeUnknown ? '12:00' : formData.birthTime,
           birthTimeUnknown,
           onboardingDone: true,
@@ -469,28 +471,66 @@ export default function Onboarding() {
             >
               <OnboardingShell
                 step={1}
-                icon={<Sparkles className="h-6 w-6 drop-shadow-[0_0_10px_rgba(212,175,55,0.55)]" />}
-                title="Добро пожаловать"
-                subtitle="Ваш личный AI-астролог. Начнём с того, чтобы познакомиться."
+                icon={<Sparkles className="h-5 w-5" />}
+                title="Сначала посмотрите, какой бывает ответ"
+                subtitle="Это пример на вымышленной карте. Ваш разбор появится после даты и города."
                 onLogin={() => openAuthModal('login')}
                 footer={
                   <Button
-                    className={cn('w-full max-w-sm mx-auto block', ctaButtonClass)}
+                    className={cn('w-full max-w-md mx-auto block', ctaButtonClass)}
                     onClick={handleNext}
-                    disabled={!formData.name?.trim()}
+                    disabled={!intent}
                   >
                     Продолжить <ArrowRight className="w-4 h-4 ml-1 inline" />
                   </Button>
                 }
               >
-                <Input
-                  icon={<User className="w-5 h-5" />}
-                  placeholder="Ваше имя"
-                  value={formData.name || ''}
-                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                  onKeyDown={(e) => e.key === 'Enter' && formData.name?.trim() && handleNext()}
-                  onFocus={(e) => scrollFocusedFieldIntoView(e.currentTarget)}
-                />
+                <div className="space-y-3">
+                  <div className="rounded-2xl border border-border/50 bg-card/30 p-3.5 text-left">
+                    <p className="mb-2 text-[11px] font-medium uppercase tracking-wide text-primary/80">
+                      Пример, не ваш разбор
+                    </p>
+                    <p className="text-[13px] leading-relaxed text-foreground/90">
+                      Сейчас полезнее не начинать новый крупный разговор, а закрыть один уже начатый вопрос.
+                    </p>
+                    <p className="mt-1.5 text-[13px] leading-relaxed text-foreground/90">
+                      В отношениях день спокойнее, если сначала выслушать, а потом предлагать решение.
+                    </p>
+                    <p className="mt-1.5 text-[13px] leading-relaxed text-foreground/90">
+                      По работе лучше выбрать одну конкретную задачу и довести её до конца до вечера.
+                    </p>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <p className="pl-1 text-xs font-medium text-muted-foreground">Что хотите разобрать?</p>
+                    <div className="grid grid-cols-1 gap-2">
+                      {ONBOARDING_INTENT_OPTIONS.map((option) => (
+                        <button
+                          key={option.id}
+                          type="button"
+                          onClick={() => {
+                            setIntent(option.id);
+                            writeOnboardingIntent(option.id);
+                          }}
+                          className={cn(
+                            'rounded-xl border px-3 py-2.5 text-left text-sm transition-colors',
+                            intent === option.id
+                              ? 'border-primary/50 bg-primary/10 text-foreground'
+                              : 'border-border/60 bg-card/30 text-muted-foreground hover:border-primary/30 hover:text-foreground',
+                          )}
+                        >
+                          {option.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <p className="px-1 text-[12px] leading-relaxed text-muted-foreground">
+                    Дата и город нужны, чтобы построить карту. Время можно не знать.
+                    Старт бесплатный: первые ответы списываются из бесплатных запросов.
+                    Данные можно удалить позже в профиле.
+                  </p>
+                </div>
               </OnboardingShell>
             </motion.div>
           )}
@@ -507,12 +547,12 @@ export default function Onboarding() {
             >
               <OnboardingShell
                 step={2}
-                icon={<Sparkles className="h-6 w-6 drop-shadow-[0_0_10px_rgba(212,175,55,0.55)]" />}
+                icon={<Calendar className="h-5 w-5" />}
                 title="Когда вы родились?"
                 subtitle="Точные данные нужны для расчёта натальной карты."
                 onLogin={() => openAuthModal('login')}
                 footer={
-                  <div className="space-y-3 w-full max-w-sm mx-auto">
+                  <div className="space-y-2.5 w-full max-w-md mx-auto">
                     <button type="button" onClick={handleBack} className={backLinkClass}>
                       ← Назад
                     </button>
@@ -526,7 +566,7 @@ export default function Onboarding() {
                   </div>
                 }
               >
-                <div className="space-y-4 rounded-2xl border border-border/50 bg-card/30 p-4 relative z-10">
+                <div className="space-y-3 rounded-2xl border border-border/50 bg-card/30 p-3.5 relative z-10">
                   <div className="space-y-1.5">
                     <label className="text-xs font-medium text-muted-foreground pl-1 flex items-center gap-1.5">
                       <Calendar className="h-3.5 w-3.5 text-primary" />
@@ -552,7 +592,7 @@ export default function Onboarding() {
                       }}
                       disabled={birthTimeUnknown}
                       onFocus={(e) => scrollFocusedFieldIntoView(e.currentTarget)}
-                      className="w-full bg-card/50 backdrop-blur-sm border border-border rounded-xl text-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/50 transition-all duration-300 px-4 py-3.5 disabled:opacity-60"
+                      className="w-full bg-card/50 backdrop-blur-sm border border-border rounded-xl text-base text-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/50 transition-all duration-300 px-4 py-3 disabled:opacity-60"
                     />
                   </div>
 
@@ -593,12 +633,12 @@ export default function Onboarding() {
             >
               <OnboardingShell
                 step={3}
-                icon={<MapPin className="h-6 w-6 drop-shadow-[0_0_10px_rgba(212,175,55,0.55)]" />}
+                icon={<MapPin className="h-5 w-5" />}
                 title="Где вы родились?"
                 subtitle="Введите название города и выберите его из списка."
                 onLogin={() => openAuthModal('login')}
                 footer={
-                  <div className="space-y-3 w-full max-w-sm mx-auto">
+                  <div className="space-y-2.5 w-full max-w-md mx-auto">
                     {errorMsg && (
                       <p className="text-red-400 text-sm text-center bg-red-500/10 rounded-xl px-3 py-2">
                         {errorMsg}
@@ -630,7 +670,7 @@ export default function Onboarding() {
                   </div>
                 }
               >
-                <div className="space-y-2 rounded-2xl border border-border/50 bg-card/30 p-4">
+                <div className="space-y-2 rounded-2xl border border-border/50 bg-card/30 p-3.5">
                   <label className="text-xs font-medium text-muted-foreground pl-1 flex items-center gap-1.5">
                     <MapPin className="h-3.5 w-3.5 text-primary" />
                     Город рождения

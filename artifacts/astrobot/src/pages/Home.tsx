@@ -28,6 +28,7 @@ export default function Home() {
   const { data: user, isLoading, isFetching, error, refetch } = useGetMe({
     request: { headers: getAuthHeaders() },
     query: {
+      queryKey: getGetMeQueryKey(),
       retry(failureCount, err) {
         return isDbWarmupError(err) && failureCount < 12;
       },

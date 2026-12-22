@@ -36,6 +36,11 @@ async function applySchemaPatches(pool: Pool): Promise<void> {
     ALTER TABLE users
     ADD COLUMN IF NOT EXISTS requests_used integer NOT NULL DEFAULT 0
   `);
+  // No SQL default/backfill: every pre-existing profile keeps its legacy quota.
+  await pool.query(`
+    ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS free_requests_limit integer CHECK (free_requests_limit >= 0)
+  `);
   await pool.query(`
     ALTER TABLE users
     ADD COLUMN IF NOT EXISTS is_test boolean NOT NULL DEFAULT false

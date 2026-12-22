@@ -1,11 +1,11 @@
 import {
-  anthropic,
   hasClaudeProvider,
   isOpenRouterProvider,
   resolveClaudeModelId,
 } from "@workspace/integrations-anthropic-ai";
+import { meteredClaudeMessage } from "./metered-model.js";
 import { logger } from "./logger.js";
-import { ensureYearReadingFootnote } from "./tetia-intake.js";
+import { ensureYearReadingFootnote, TETIA_YEAR_FOOTNOTE } from "./tetia-intake.js";
 import {
   safeBuildSystemPrompt,
   type ForecastAnchor,
@@ -24,7 +24,7 @@ const YEAR_REQUEST = `Собери персональный разбор 2027 г
 
 Формат обычного ответа: 2–4 смысловых абзаца с короткими жирными заголовками и компактный блок ✦.
 
-В самом конце одна короткая техническая приписка: разбор подготовлен по базовым транзитам 2027 года, а для уточнения дат, сфер и вопросов в этом чате доступны 5 бесплатных запросов.`;
+В самом конце одна короткая техническая приписка: ${TETIA_YEAR_FOOTNOTE}`;
 
 export function tetiaForecastAnchor(year = TETIA_FORECAST_YEAR): ForecastAnchor {
   return { year, asOf: new Date(Date.UTC(year, 0, 1, 12, 0, 0)) };
@@ -62,7 +62,7 @@ export async function generateTetiaYearReading(profile: ReadingProfile): Promise
     tetiaForecastAnchor(),
   );
 
-  const response = await anthropic.messages.create({
+  const response = await meteredClaudeMessage("tetia_year_reading", {
     model: CHAT_MODEL,
     max_tokens: 8192,
     temperature: 0.2,

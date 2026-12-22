@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { useRoute, useLocation } from 'wouter';
-import { Send, Sparkles, ChevronLeft, Copy, RotateCcw, MessageSquare, User } from 'lucide-react';
+import { Send, Sparkles, ChevronLeft, Copy, RotateCcw, MessageSquare, User, BookOpen } from 'lucide-react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTutorial, isTutorialDone, FRESH_ONBOARDING_KEY } from '@/context/TutorialContext';
@@ -8,8 +8,10 @@ import { AppLayout } from '@/components/layout/AppLayout';
 import {
   useGetMe,
   useGetOpenaiConversation,
+  useListOpenaiConversations,
   getGetOpenaiConversationQueryKey,
   getListOpenaiConversationsQueryKey,
+  getGetMeQueryKey,
 } from '@workspace/api-client-react';
 import { getAuthHeaders, getSessionId } from '@/lib/session';
 import { isSkipIntroSession, markSkipIntroPopups } from '@/lib/pwa-hints';
@@ -30,10 +32,11 @@ import { ChatOnboardingOverlay, type ChatOnboardingPhase } from '@/components/ch
 import HistoryDrawer from '@/components/chat/HistoryDrawer';
 import AuthModal from '@/components/AuthModal';
 import DailyForecastCard from '@/components/chat/DailyForecastCard';
+import { LiveFeed } from '@/components/feed/PersonalFeed';
+import { weekReviewKey } from '@/lib/personal-feed';
 import PaywallSheet from '@/components/billing/PaywallSheet';
 import ProfileSheet from '@/components/profile/ProfileSheet';
 import PwaInstallBanner from '@/components/pwa/PwaInstallBanner';
-import { isPwaHelpOpen, subscribePwaHelpOpen } from '@/lib/pwa-hints';
 import { useAuth } from '@/context/AuthContext';
 import { toast } from '@/hooks/use-toast';
 import { ConsentCheckboxText, hasStoredConsent, recordConsent } from '@/components/legal/ConsentCheckbox';
@@ -42,6 +45,32 @@ import {
   getContactExtendedMode as loadContactExtendedMode,
   setContactExtendedMode as saveContactExtendedMode,
 } from '@/lib/contactAnalysisMode';
+import { consumeOnboardingIntentPrompt, peekOnboardingIntentPrompt } from '@/lib/onboarding-intent';
+import {
+  formatRequestCount,
+  getAvailableRequests,
+  getRequestCost,
+  LONG_QUESTION_CHARS,
+} from '@/lib/request-cost';
+import {
+  clearPaymentDraft,
+  readPaymentDraft,
+  writePaymentDraft,
+} from '@/lib/payment-draft';
+import {
+  clearSavedSituation,
+  consumeSavedSituationOpen,
+  dismissSavedSituationOffer,
+  formatSavedSituationDate,
+  isSavedSituationDue,
+  isSavedSituationOfferDismissed,
+  markSavedSituationOpen,
+  readSavedSituation,
+  savedSituationFollowUpPrompt,
+  writeSavedSituation,
+  type SavedSituation,
+  type SavedSituationDelayDays,
+} from '@/lib/saved-situation';
 
 const POST_PAYMENT_REGISTER_NUDGE_KEY = 'astrobot_post_payment_register_nudge';
 const CHAT_ONBOARDING_STORAGE_KEY = 'astrobot_chat_onboarding_v1';
@@ -98,7 +127,21 @@ function pronounsByGender(gender: Gender): {
 const SELF_EMPTY_HEADING = 'Привет, я твой АстроБот!';
 
 const SELF_EMPTY_WELCOME =
-  'У тебя есть 5 бесплатных запросов. Спрашивай про отношения, работу, деньги, ребёнка или любую ситуацию, которая сейчас занимает мысли — я посмотрю её через твою карту и помогу разобраться';
+  'Спрашивай про отношения, работу, деньги, ребёнка или любую ситуацию, которая сейчас занимает мысли — я посмотрю её через твою карту и помогу разобраться';
+
+type MeQuota = {
+  isUnlimited?: boolean | null;
+  remaining?: number | null;
+  freeRemaining?: number | null;
+  requestsBalance?: number | null;
+};
+
+function formatConversationDate(value: string | Date | null | undefined): string {
+  if (!value) return '';
+  const date = value instanceof Date ? value : new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+}
 
 function selfPrompts(): QuickPrompt[] {
   return [
@@ -212,7 +255,7 @@ function alignScrollAfterUserSend(
 
 
 export default function Chat() {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = useReducedMotion() ?? false;
   const webVibrateAvailable = useMemo(
     () => typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function',
     [],
@@ -220,9 +263,24 @@ export default function Chat() {
   const [match, params] = useRoute('/chat/:id?');
   const [, setLocation] = useLocation();
   const { isLoggedIn, openAuthModal, logout } = useAuth();
-  const { step: tutorialStep, isActive: tutorialActive, start: startTutorial } = useTutorial();
+  const { step: tutorialStep, isActive: tutorialActive } = useTutorial();
+  const [freshOnboarding] = useState(() => {
+    try { return sessionStorage.getItem(FRESH_ONBOARDING_KEY) === '1'; } catch { return false; }
+  });
+  const [returningNewQuestion, setReturningNewQuestion] = useState(false);
+  const [feedOpen, setFeedOpen] = useState(false);
+  const [topUpOpen, setTopUpOpen] = useState(false);
+  const owner = getSessionId();
+  const [savedSituation, setSavedSituation] = useState<SavedSituation | null>(() => readSavedSituation());
+  const sending = useRef(false);
+  useEffect(() => {
+    setSavedSituation(readSavedSituation());
+    setFeedOpen(false);
+  }, [owner]);
+  const [saveOfferDismissedKey, setSaveOfferDismissedKey] = useState<string | null>(null);
   const [showPostPaymentRegisterNudge, setShowPostPaymentRegisterNudge] = useState(false);
   const [postPaymentAppliedCredits, setPostPaymentAppliedCredits] = useState<number | null>(null);
+  const [postPaymentStatus, setPostPaymentStatus] = useState<'checking' | 'credited' | 'unconfirmed' | null>(null);
   const conversationId = match && params?.id ? parseInt(params.id, 10) : undefined;
   const queryClient = useQueryClient();
   const { data: me } = useGetMe({
@@ -230,6 +288,12 @@ export default function Chat() {
   });
   const tetiaEntry = readTetiaEntry(me);
   const skipIntroPopups = isSkipIntroSession(getSessionId()) || tetiaEntry.skipIntro;
+
+  const { data: conversations } = useListOpenaiConversations({
+    request: { headers: getAuthHeaders() },
+    query: { queryKey: getListOpenaiConversationsQueryKey(), enabled: Boolean(me?.onboardingDone) && !freshOnboarding },
+  });
+  const lastConversation = conversations?.[0] ?? null;
 
   const { data: conversation, isLoading } = useGetOpenaiConversation(
     conversationId || 0,
@@ -252,7 +316,15 @@ export default function Chat() {
     closePaywall,
     failureCount,
   } = useChatStream();
-  const [inputValue, setInputValue] = useState('');
+  const [inputValue, setInputValue] = useState(() => {
+    const draft = readPaymentDraft();
+    if (draft?.text && (!draft.conversationId || !conversationId || draft.conversationId === conversationId)) return draft.text;
+    return freshOnboarding ? peekOnboardingIntentPrompt() : '';
+  });
+  useEffect(() => {
+    if (!freshOnboarding) return;
+    consumeOnboardingIntentPrompt();
+  }, [freshOnboarding]);
   const [needsConsent, setNeedsConsent] = useState(() => !hasStoredConsent());
   const [acceptLegal, setAcceptLegal] = useState(false);
   const [selectedContactId, setSelectedContactId] = useState<number | null>(null);
@@ -460,6 +532,7 @@ export default function Chat() {
   useEffect(() => {
     if (skipIntroPopups) return;
     if (conversationId) return;
+    if (!freshOnboarding) return;
     if (contactsCount === null) return;
     try {
       if (localStorage.getItem(CHAT_ONBOARDING_STORAGE_KEY) === '1') return;
@@ -473,7 +546,7 @@ export default function Chat() {
 
     const t = window.setTimeout(() => setOnboardingPhase('step2'), 450);
     return () => window.clearTimeout(t);
-  }, [conversationId, contactsCount, isLoggedIn, onboardingPhase, skipIntroPopups]);
+  }, [conversationId, contactsCount, freshOnboarding, isLoggedIn, onboardingPhase, skipIntroPopups]);
 
   useEffect(() => {
     const loadContacts = async () => {
@@ -612,35 +685,9 @@ export default function Chat() {
       }
       setShowPostPaymentRegisterNudge(false);
       setPostPaymentAppliedCredits(null);
+      setPostPaymentStatus(null);
     }
   }, [isLoggedIn]);
-
-  const [pwaHelpOpen, setPwaHelpOpenState] = useState(false);
-  useEffect(() => subscribePwaHelpOpen(setPwaHelpOpenState), []);
-
-  // Auto-start tutorial for new users (no conversationId = fresh chat screen).
-  // Defer while paywall or the home-screen guide is open.
-  useEffect(() => {
-    if (skipIntroPopups) return;
-    if (conversationId) return;
-    if (isTutorialDone()) return;
-    if (tutorialActive) return;
-    if (paywallState?.open) return;
-    if (showPostPaymentRegisterNudge) return;
-    if (pwaHelpOpen || isPwaHelpOpen()) return;
-
-    const isFresh = (() => {
-      try { return sessionStorage.getItem(FRESH_ONBOARDING_KEY) === '1'; } catch { return false; }
-    })();
-    const delay = isFresh ? 600 : 1400;
-    const t = window.setTimeout(() => {
-      if (isTutorialDone()) return;
-      if (isPwaHelpOpen()) return;
-      startTutorial();
-      try { sessionStorage.removeItem(FRESH_ONBOARDING_KEY); } catch { /* ignore */ }
-    }, delay);
-    return () => window.clearTimeout(t);
-  }, [conversationId, paywallState?.open, isLoggedIn, tutorialActive, startTutorial, showPostPaymentRegisterNudge, pwaHelpOpen, skipIntroPopups]);
 
   // Tutorial: profile open on step 7 (регистрация); closed on steps 1–6
   useEffect(() => {
@@ -657,16 +704,13 @@ export default function Chat() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tutorialStep, tutorialActive]);
 
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('payment') !== 'success') return;
-    params.delete('payment');
-    const qs = params.toString();
-    const path = window.location.pathname;
-    window.history.replaceState({}, '', qs ? `${path}?${qs}` : path);
-
-    const onPaymentSuccess = async () => {
+  const checkPayment = useCallback(async () => {
       closePaywall();
+      setPostPaymentStatus('checking');
+      toast({
+        title: 'Проверяем оплату',
+        description: 'Сверяем зачисление запросов.',
+      });
 
       let applied = 0;
       let reconcileFailed = false;
@@ -685,19 +729,28 @@ export default function Chat() {
         reconcileFailed = true;
       }
 
-      const loggedIn = Boolean(getToken());
+      await queryClient.invalidateQueries({ queryKey: getGetMeQueryKey() });
 
-      if (loggedIn) {
+      const credited = !reconcileFailed && applied > 0;
+      setPostPaymentAppliedCredits(credited ? applied : null);
+      setPostPaymentStatus(credited ? 'credited' : 'unconfirmed');
+
+      const loggedIn = Boolean(getToken());
+      if (credited) {
         toast({
-          title: 'Спасибо!',
-          description: applied > 0
-            ? `Пакет зачислен: +${applied} запросов.`
-            : reconcileFailed
-              ? 'Оплата подтверждена, но баланс обновить не удалось. Попробуйте обновить страницу.'
-              : 'Оплата подтверждена. Баланс обновится автоматически.',
+          title: 'Запросы зачислены',
+          description: `Пакет зачислен: +${applied} запросов. Вопрос остался в поле — можно отправить его снова.`,
         });
       } else {
-        setPostPaymentAppliedCredits(applied > 0 ? applied : null);
+        toast({
+          title: 'Зачисление пока не подтверждено',
+          description: reconcileFailed
+            ? 'Не удалось проверить оплату. Повторите проверку чуть позже.'
+            : 'Новых зачислений пока нет. Если оплата прошла, проверьте баланс ещё раз чуть позже.',
+        });
+      }
+
+      if (credited && !loggedIn) {
         try {
           sessionStorage.setItem(POST_PAYMENT_REGISTER_NUDGE_KEY, '1');
         } catch {
@@ -705,10 +758,45 @@ export default function Chat() {
         }
         setShowPostPaymentRegisterNudge(true);
       }
-    };
+  }, [closePaywall, queryClient]);
 
-    void onPaymentSuccess();
-  }, [closePaywall]);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('payment') !== 'success') return;
+    params.delete('payment');
+    const qs = params.toString();
+    const path = window.location.pathname;
+    window.history.replaceState({}, '', qs ? `${path}?${qs}` : path);
+    void checkPayment();
+  }, [checkPayment]);
+
+  const paymentReturnRef = useRef(
+    typeof window !== 'undefined'
+      && new URLSearchParams(window.location.search).get('payment') === 'success',
+  );
+
+  useEffect(() => {
+    const draft = readPaymentDraft();
+    if (!draft) return;
+
+    if (
+      draft.conversationId
+      && conversationId !== draft.conversationId
+      && (!conversationId || paymentReturnRef.current)
+    ) {
+      const search = window.location.search;
+      setLocation(`/chat/${draft.conversationId}${search}`, { replace: true });
+      return;
+    }
+
+    if (draft.conversationId && conversationId !== draft.conversationId) return;
+    setInputValue((prev) => (prev.trim() ? prev : draft.text));
+    if (draft.contactId != null) {
+      setSelectedContactId(draft.contactId);
+      setContactExtendedMode(draft.contactExtendedMode);
+    }
+    requestAnimationFrame(() => resizeComposer());
+  }, [conversationId, paywallState?.open, setLocation]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -773,6 +861,7 @@ export default function Chat() {
     }
     setShowPostPaymentRegisterNudge(false);
     setPostPaymentAppliedCredits(null);
+    setPostPaymentStatus(null);
   };
 
   const handleRetry = async (errorMsgId: number, userContent: string, userMsgId?: number) => {
@@ -785,6 +874,11 @@ export default function Chat() {
     trySendHaptic(lastSendHapticAtRef);
     try {
       const newConvId = await sendMessage(userContent, selectedContactId, contactExtendedMode, conversationId);
+      if (newConvId) clearPaymentDraft();
+      else {
+        const draft = readPaymentDraft();
+        if (draft?.text) setInputValue(draft.text);
+      }
       if (!conversationId && newConvId) {
         setLocation(`/chat/${newConvId}`, { replace: true });
       }
@@ -811,14 +905,47 @@ export default function Chat() {
   };
 
   const inputTooLong = inputValue.length > MAX_CHAT_MESSAGE_CHARS;
+  const quotaProfile = me as (typeof me & MeQuota) | undefined;
+  const availableRequests = getAvailableRequests(quotaProfile);
+  const nextRequestCost = getRequestCost(inputValue, selectedContactId, contactExtendedMode);
+  const cannotAffordNext =
+    Boolean(inputValue.trim())
+    && availableRequests != null
+    && Number.isFinite(availableRequests)
+    && nextRequestCost > availableRequests;
+  const basicContactCost = getRequestCost(inputValue, selectedContactId, false);
+  const canSwitchToBasic =
+    selectedContactId != null
+    && contactExtendedMode
+    && cannotAffordNext
+    && availableRequests != null
+    && basicContactCost <= availableRequests;
+
+  const canAffordText = (text: string) => {
+    const available = getAvailableRequests(quotaProfile);
+    if (available == null || !Number.isFinite(available)) return true;
+    return getRequestCost(text, selectedContactId, contactExtendedMode) <= available;
+  };
 
   const handleFollowUpSelect = async (prompt: string) => {
     if (!prompt.trim() || isStreaming) return;
+    if (!canAffordText(prompt)) {
+      toast({
+        title: 'Не хватает запросов',
+        description: 'Сократите вопрос или пополните пакет.',
+      });
+      return;
+    }
     trySendHaptic(lastSendHapticAtRef);
     pendingScrollAfterSendRef.current = true;
     autoScrollEnabledRef.current = true;
     try {
       const newConvId = await sendMessage(prompt.trim(), selectedContactId, contactExtendedMode, conversationId);
+      if (newConvId) clearPaymentDraft();
+      else {
+        const draft = readPaymentDraft();
+        if (draft?.text) setInputValue(draft.text);
+      }
       if (!conversationId && newConvId) {
         setLocation(`/chat/${newConvId}`, { replace: true });
       }
@@ -829,7 +956,24 @@ export default function Chat() {
 
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    if (sending.current) return;
+    sending.current = true;
+    try {
+      await submitQuestion();
+    } finally {
+      sending.current = false;
+    }
+  };
+
+  const submitQuestion = async () => {
     if (!inputValue.trim() || isStreaming || inputTooLong) return;
+    if (!canAffordText(inputValue)) {
+      toast({
+        title: 'Не хватает запросов',
+        description: 'Сократите вопрос или пополните пакет.',
+      });
+      return;
+    }
     if (!skipIntroPopups && needsConsent && !acceptLegal) {
       toast({
         title: 'Нужно согласие',
@@ -850,6 +994,21 @@ export default function Chat() {
     }
     trySendHaptic(lastSendHapticAtRef);
     const text = inputValue.trim();
+    // A 402 can create an empty conversation before the payment redirect.
+    // The exact, unedited week prompt identifies the same review after a reload.
+    const review = !selectedContactId && (!conversationId || readPaymentDraft()?.text === text)
+      ? weekReviewKey(owner, text) : null;
+    if (review) {
+      try {
+        const previous = Number(localStorage.getItem(review));
+        if (previous > 0) {
+          clearPaymentDraft();
+          setInputValue('');
+          setLocation(`/chat/${previous}`);
+          return;
+        }
+      } catch { /* the answer remains available in chat history */ }
+    }
     setInputValue('');
     requestAnimationFrame(() => resizeComposer());
     pendingScrollAfterSendRef.current = true;
@@ -857,6 +1016,17 @@ export default function Chat() {
     autoScrollEnabledRef.current = true;
     try {
       const newConvId = await sendMessage(text, selectedContactId, contactExtendedMode, conversationId);
+      if (newConvId && review) {
+        try { localStorage.setItem(review, String(newConvId)); } catch { /* chat history is still available */ }
+      }
+      if (newConvId) clearPaymentDraft();
+      else {
+        const draft = readPaymentDraft();
+        if (draft?.text) {
+          setInputValue(draft.text);
+          requestAnimationFrame(() => resizeComposer());
+        }
+      }
       if (!conversationId && newConvId) {
         setLocation(`/chat/${newConvId}`, { replace: true });
       }
@@ -950,12 +1120,20 @@ export default function Chat() {
         ];
 
   const showQuickPrompts = !isLoading && displayMessages.length === 0 && !showPostPaymentRegisterNudge;
+  const paymentDraft = readPaymentDraft();
   const showPostPaymentGuestHero =
-    showPostPaymentRegisterNudge && !isLoggedIn && isNew && !isLoading && selectedContactId == null;
+    showPostPaymentRegisterNudge
+    && !isLoggedIn
+    && isNew
+    && !isLoading
+    && selectedContactId == null
+    && !paymentDraft
+    && conversationId == null;
   const showPostPaymentChatNudge =
     showPostPaymentRegisterNudge && !isLoggedIn && !showPostPaymentGuestHero;
   const showSelfEmptyHero =
     isNew && !isLoading && selectedContactId == null && !showPostPaymentGuestHero;
+  const showReturningHome = showSelfEmptyHero && !freshOnboarding && !returningNewQuestion;
   const activeQuickPrompts = selectedContactId != null ? contactPromptSet : selfPrompts();
 
   useEffect(() => {
@@ -1094,10 +1272,106 @@ export default function Chat() {
     llmFollowUp,
   ]);
 
+  const lastUserQuestion = useMemo(() => {
+    const lastUser = [...displayMessages]
+      .reverse()
+      .find((m) => m.role === 'user' && m.content?.trim());
+    return lastUser?.content?.trim() || '';
+  }, [displayMessages]);
+
+  const saveOfferKey =
+    conversationId && lastFollowUp.messageId != null && lastUserQuestion
+      ? `${conversationId}:${lastFollowUp.messageId}`
+      : null;
+  const showSaveSituationOffer =
+    Boolean(saveOfferKey)
+    && !isStreaming
+    && saveOfferDismissedKey !== saveOfferKey
+    && !isSavedSituationOfferDismissed(saveOfferKey || '')
+    && !(
+      savedSituation
+      && savedSituation.conversationId === conversationId
+      && savedSituation.question === lastUserQuestion
+    );
+
+  useEffect(() => {
+    if (!conversationId) return;
+    if (!consumeSavedSituationOpen(conversationId)) return;
+    const item = readSavedSituation();
+    if (!item || item.conversationId !== conversationId) return;
+    setInputValue(savedSituationFollowUpPrompt(item.question));
+    if (item.contactId != null) {
+      setSelectedContactId(item.contactId);
+      setContactExtendedMode(item.contactExtendedMode);
+    }
+    requestAnimationFrame(() => resizeComposer());
+  }, [conversationId]);
+
+  const saveCurrentSituation = (delayDays: SavedSituationDelayDays) => {
+    if (!conversationId || !lastUserQuestion) return;
+    const next = writeSavedSituation({
+      question: lastUserQuestion,
+      conversationId,
+      contactId: selectedContactId,
+      contactExtendedMode,
+      delayDays,
+    });
+    if (next) setSavedSituation(next);
+  };
+
+  const openSavedSituation = () => {
+    const item = savedSituation ?? readSavedSituation();
+    if (!item) return;
+    if (item.conversationId !== conversationId && (inputValue.trim() || isStreaming || readPaymentDraft())) {
+      toast({ title: 'Сначала завершите текущий вопрос в чате' });
+      return;
+    }
+    setFeedOpen(false);
+    if (item.conversationId === conversationId) {
+      if (!inputValue.trim() && !isStreaming) setInputValue(savedSituationFollowUpPrompt(item.question));
+      return;
+    }
+    markSavedSituationOpen(item.conversationId);
+    setLocation(`/chat/${item.conversationId}`);
+  };
+
   return (
     <>
       <AppLayout immersive>
+        {feedOpen && (
+          <LiveFeed saved={savedSituation}
+            onChat={() => setFeedOpen(false)}
+            onSituation={openSavedSituation}
+            onResolve={() => {
+              if (clearSavedSituation()) setSavedSituation(null);
+              else toast({ title: 'Браузер не смог удалить ситуацию' });
+            }}
+            onRead={id => {
+              if (id !== conversationId && (inputValue.trim() || isStreaming || readPaymentDraft())) {
+                toast({ title: 'Сначала завершите текущий вопрос в чате' });
+                return;
+              }
+              setFeedOpen(false);
+              setLocation(`/chat/${id}`);
+            }}
+            onReview={question => {
+              if (readPaymentDraft() || isStreaming) {
+                toast({ title: 'Сначала завершите текущий вопрос в чате' });
+                return;
+              }
+              if (inputValue.trim() && !window.confirm('Заменить неотправленный текст в чате вопросом о неделе?')) return;
+              setFeedOpen(false);
+              if (conversationId) setLocation('/chat');
+              setSelectedContactId(null);
+              setContactExtendedMode(false);
+              setReturningNewQuestion(true);
+              setInputValue(question);
+              requestAnimationFrame(() => resizeComposer());
+            }}
+          />
+        )}
         <div
+          style={feedOpen ? { display: 'none' } : undefined}
           className="chat-scene min-h-0 min-w-0 flex-1 overflow-x-hidden"
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
@@ -1212,15 +1486,21 @@ export default function Chat() {
                 <div className="chat-hero-welcome flex flex-1 flex-col items-center justify-center pb-12 pt-6 text-center">
                   <div className="mx-auto flex w-full max-w-md flex-col items-center px-2">
                     <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-primary/15 border border-primary/30 text-2xl">
-                      ✓
+                      {postPaymentStatus === 'credited' ? '✓' : '…'}
                     </div>
                     <h3 className="mb-2 w-full font-display text-lg font-semibold leading-snug text-foreground">
-                      Спасибо, всё прошло хорошо
+                      {postPaymentStatus === 'checking'
+                        ? 'Проверяем оплату'
+                        : postPaymentStatus === 'credited'
+                          ? 'Запросы зачислены'
+                          : 'Зачисление пока не подтверждено'}
                     </h3>
                     <p className="w-full text-[13px] leading-relaxed text-muted-foreground">
-                      {postPaymentAppliedCredits != null && postPaymentAppliedCredits > 0
-                        ? `Пакет зачислен: +${postPaymentAppliedCredits} запросов. `
-                        : 'Запросы привязаны к этому устройству. '}
+                      {postPaymentStatus === 'checking'
+                        ? 'Сверяем, поступили ли запросы на баланс.'
+                        : postPaymentAppliedCredits != null && postPaymentAppliedCredits > 0
+                          ? `Пакет зачислен: +${postPaymentAppliedCredits} запросов. `
+                          : 'Баланс пока не изменился. Если оплата прошла, обновите страницу чуть позже. '}
                       Если пройдёте регистрацию, я смогу помнить чаты при входе с другого телефона или браузера.
                     </p>
                     <div className="mt-5 flex w-full flex-col gap-2.5 sm:flex-row sm:justify-center">
@@ -1251,34 +1531,100 @@ export default function Chat() {
               <motion.div
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
-                className="flex min-h-0 flex-1 flex-col"
+                className={`flex min-h-0 flex-1 flex-col${showReturningHome ? ' chat-returning-home' : ''}`}
               >
                 <div className="mx-auto w-full max-w-md shrink-0" data-tutorial-id="forecast-card">
-                  <DailyForecastCard onAskQuestion={(q) => { setInputValue(q); }} />
+                  <DailyForecastCard
+                    defaultExpanded={freshOnboarding}
+                    showErrorState={freshOnboarding}
+                    showFollowUps={!freshOnboarding}
+                    onAskQuestion={(q) => { setInputValue(q); }}
+                  />
                 </div>
 
-                <div className="chat-hero-welcome flex flex-1 flex-col items-center justify-center pb-12 pt-2 text-center">
+                {showReturningHome ? (
+                  <div className="chat-returning-panel mx-auto flex w-full max-w-md flex-1 flex-col items-stretch justify-start pt-2 text-left">
+                    <h3 className="chat-returning-title mb-1 font-display text-base font-semibold leading-snug text-foreground">
+                      С возвращением
+                    </h3>
+                    <p className="chat-returning-copy mb-3 text-[12px] leading-relaxed text-muted-foreground">
+                      Можно продолжить прошлый разговор или задать новый вопрос.
+                    </p>
+                    {availableRequests != null && (
+                      <p className="chat-returning-copy mb-3 text-[12px] text-muted-foreground">
+                        Доступно: {formatRequestCount(availableRequests)}
+                      </p>
+                    )}
+                    {savedSituation && (
+                      <button
+                        type="button"
+                        onClick={openSavedSituation}
+                        className="chat-returning-saved mb-2 rounded-xl border border-primary/25 bg-primary/10 px-3 py-2.5 text-left text-sm text-foreground hover:bg-primary/15"
+                      >
+                        <span className="block font-medium">
+                          {isSavedSituationDue(savedSituation)
+                            ? 'Пора вернуться к сохранённому вопросу'
+                            : 'Сохранённый вопрос'}
+                        </span>
+                        <span className="chat-returning-saved-date mt-0.5 block text-[12px] text-muted-foreground">
+                          {isSavedSituationDue(savedSituation)
+                            ? formatSavedSituationDate(savedSituation.checkAt)
+                            : `Проверить ${formatSavedSituationDate(savedSituation.checkAt)}`}
+                        </span>
+                      </button>
+                    )}
+                    <div className="chat-returning-actions flex flex-col gap-2">
+                      {lastConversation && (
+                        <button
+                          type="button"
+                          onClick={() => setLocation(`/chat/${lastConversation.id}`)}
+                          className="rounded-xl border border-primary/30 bg-primary/10 px-3 py-2.5 text-left text-sm text-foreground hover:bg-primary/15"
+                        >
+                          <span className="block font-medium">Продолжить последний разговор</span>
+                          <span className="chat-returning-continue-date mt-0.5 block text-[12px] text-muted-foreground">
+                            {formatConversationDate(
+                              (lastConversation as { lastMessageAt?: string | Date }).lastMessageAt
+                                || lastConversation.createdAt,
+                            )}
+                          </span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setReturningNewQuestion(true);
+                          requestAnimationFrame(() => inputRef.current?.focus());
+                        }}
+                        className="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2.5 text-left text-sm text-foreground hover:bg-white/[0.07]"
+                      >
+                        Новый вопрос
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                <div className="chat-hero-welcome flex flex-1 flex-col items-center justify-start pt-1 text-center">
                   <div className="mx-auto flex w-full max-w-md flex-col items-center">
                     <img
                       src={`${import.meta.env.BASE_URL}images/welcome-astrobot.png`}
                       alt=""
                       role="presentation"
-                      width={120}
-                      height={120}
+                      width={72}
+                      height={72}
                       draggable={false}
-                      className="mb-4 h-[7.5rem] w-[7.5rem] shrink-0 object-contain object-center"
+                      className="mb-2 hidden h-[4.5rem] w-[4.5rem] shrink-0 object-contain object-center min-[360px]:block"
                     />
-                    <h3 className="mb-2 w-full font-display text-lg font-semibold leading-snug text-foreground">
+                    <h3 className="mb-1.5 w-full font-display text-base font-semibold leading-snug text-foreground">
                       {SELF_EMPTY_HEADING}
                     </h3>
                     <p
                       data-tutorial-id="free-requests"
-                      className="w-full text-[13px] leading-normal text-muted-foreground"
+                      className="w-full text-[12px] leading-relaxed text-muted-foreground"
                     >
                       {SELF_EMPTY_WELCOME}
                     </p>
                   </div>
                 </div>
+                )}
               </motion.div>
             )}
 
@@ -1352,6 +1698,55 @@ export default function Chat() {
                         onSelect={(chip) => handleFollowUpSelect(chip.prompt)}
                       />
                     )}
+                  {msg.role === 'assistant' &&
+                    !isErrMsg &&
+                    !isStreamingMsg &&
+                    msg.id === lastFollowUp.messageId &&
+                    showSaveSituationOffer && (
+                      <div className="mt-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2.5">
+                        <p className="text-[12px] leading-snug text-muted-foreground">
+                          Сохранить этот вопрос и вернуться к нему позже. Напоминание останется в этом браузере, без рассылки.
+                        </p>
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => saveCurrentSituation(3)}
+                            className="rounded-full border border-primary/30 bg-primary/10 px-2.5 py-1 text-[12px] text-foreground hover:bg-primary/15"
+                          >
+                            Через 3 дня
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => saveCurrentSituation(7)}
+                            className="rounded-full border border-primary/30 bg-primary/10 px-2.5 py-1 text-[12px] text-foreground hover:bg-primary/15"
+                          >
+                            Через неделю
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!saveOfferKey) return;
+                              dismissSavedSituationOffer(saveOfferKey);
+                              setSaveOfferDismissedKey(saveOfferKey);
+                            }}
+                            className="rounded-full border border-white/10 px-2.5 py-1 text-[12px] text-muted-foreground hover:text-foreground"
+                          >
+                            Не сейчас
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  {msg.role === 'assistant' &&
+                    !isErrMsg &&
+                    !isStreamingMsg &&
+                    msg.id === lastFollowUp.messageId &&
+                    savedSituation
+                    && savedSituation.conversationId === conversationId
+                    && savedSituation.question === lastUserQuestion && (
+                      <p className="mt-2 text-[12px] text-muted-foreground">
+                        Вопрос сохранён. Проверить {formatSavedSituationDate(savedSituation.checkAt)}.
+                      </p>
+                    )}
                   {msg.content?.trim() && !isStreamingMsg && (
                     <div className={`mt-1.5 flex gap-1.5 ${msg.role === 'user' ? 'self-end' : 'self-start'}`}>
                       <button
@@ -1406,7 +1801,14 @@ export default function Chat() {
                 </div>
                 <div className="flex-1 min-w-0 prose prose-invert prose-p:leading-relaxed prose-sm max-w-none py-1">
                   <p className="text-sm leading-relaxed">
-                    Хотел сказать: если ты пройдешь регистрацию, я смогу помнить твои чаты даже при входе с другого устройства.
+                    {postPaymentStatus === 'checking'
+                      ? `Проверяем оплату.${paymentDraft ? ' Вопрос остался в поле — отправлять его сам не буду.' : ''} `
+                      : postPaymentStatus === 'credited' && postPaymentAppliedCredits
+                        ? `Зачислено +${postPaymentAppliedCredits} запросов.${paymentDraft ? ' Вопрос остался в поле.' : ''} `
+                        : postPaymentStatus === 'unconfirmed'
+                          ? `Зачисление пока не подтверждено.${paymentDraft ? ' Вопрос остался в поле.' : ''} `
+                          : ''}
+                    Если ты пройдешь регистрацию, я смогу помнить твои чаты даже при входе с другого устройства.
                     Сейчас память и пакеты запросов привязаны только к этому браузеру и этому устройству.
                     Если захочешь - можно зарегистрироваться сейчас или через меню (кнопка-бургер) внизу профиля.
                   </p>
@@ -1439,7 +1841,7 @@ export default function Chat() {
           {/* Bottom: quick prompts + input + nav */}
           <div className="chat-composer-dock shrink-0">
           <div data-tutorial-id="composer-area">
-          {showQuickPrompts && (
+          {showQuickPrompts && !showReturningHome && (
             <ChatQuickPromptSlider
               prompts={activeQuickPrompts}
               onSelect={setInputValue}
@@ -1451,6 +1853,55 @@ export default function Chat() {
             <p className="px-3 pb-1.5 text-center text-[11px] leading-tight text-muted-foreground/70">
               АстроБот может допускать ошибки. Проверяйте важную информацию.
             </p>
+            {postPaymentStatus && (
+              <p className="px-1 pb-1 text-[11px] leading-tight text-muted-foreground">
+                {postPaymentStatus === 'checking'
+                  ? 'Проверяем зачисление…'
+                  : postPaymentStatus === 'credited' && postPaymentAppliedCredits
+                    ? `Зачислено: +${postPaymentAppliedCredits}`
+                    : 'Зачисление пока не подтверждено'}
+                {postPaymentStatus === 'unconfirmed' && (
+                  <button type="button" className="ml-2 py-1 text-primary underline" onClick={() => void checkPayment()}>
+                    Проверить ещё раз
+                  </button>
+                )}
+              </p>
+            )}
+            {availableRequests != null && (
+              <p className="px-1 pb-1 text-[11px] leading-tight text-muted-foreground">
+                Доступно: {formatRequestCount(availableRequests)}
+                {inputValue.trim()
+                  ? ` · Этот вопрос: ${nextRequestCost}`
+                  : ''}
+                {inputValue.trim().length >= LONG_QUESTION_CHARS
+                  ? ' · длинный вопрос'
+                  : ''}
+              </p>
+            )}
+            {cannotAffordNext && (
+              <div className="mb-1.5 rounded-xl border border-amber-400/20 bg-amber-400/10 px-3 py-2 text-[12px] leading-snug text-amber-100">
+                {availableRequests === 0 ? 'Запросы закончились.' : 'Не хватает запросов.'}
+                {nextRequestCost > 1 && !!availableRequests && !canSwitchToBasic && ' Можно сократить вопрос.'}
+                <button type="button" className="mt-1 block text-primary hover:underline" onClick={() => {
+                  writePaymentDraft({ text: inputValue, conversationId, contactId: selectedContactId, contactExtendedMode });
+                  setTopUpOpen(true);
+                }}>Пополнить пакет</button>
+                {canSwitchToBasic && (
+                  <button
+                    type="button"
+                    onClick={() => void persistContactExtendedMode(false)}
+                    className="mt-1 block text-primary hover:underline"
+                  >
+                    Перейти в базовый режим
+                  </button>
+                )}
+              </div>
+            )}
+            {inputValue.trim().length >= LONG_QUESTION_CHARS && inputValue.length <= CHAR_COUNTER_THRESHOLD && (
+              <div className="mb-1 text-right text-xs tabular-nums text-muted-foreground">
+                {inputValue.trim().length} символов · от {LONG_QUESTION_CHARS} вопрос стоит дороже
+              </div>
+            )}
             {inputValue.length > CHAR_COUNTER_THRESHOLD && (
               <div className={`text-right text-xs mb-1 tabular-nums ${inputValue.length > MAX_CHAT_MESSAGE_CHARS ? 'text-destructive font-medium' : inputValue.length > MAX_CHAT_MESSAGE_CHARS * 0.9 ? 'text-yellow-500' : 'text-muted-foreground'}`}>
                 {inputValue.length}/{MAX_CHAT_MESSAGE_CHARS}
@@ -1466,6 +1917,7 @@ export default function Chat() {
                   setTimeout(() => inputRef.current?.focus(), 0);
                 }}
                 onChange={(e) => {
+                  if (paymentDraft && e.target.value.trim() !== paymentDraft.text) clearPaymentDraft();
                   setInputValue(e.target.value);
                   resizeComposer();
                 }}
@@ -1478,14 +1930,14 @@ export default function Chat() {
                     : 'Спросите звёзды...'
                 }
                 rows={1}
-                className="w-full min-h-[52px] max-h-[140px] resize-none overflow-y-auto rounded-3xl border border-white/[0.08] bg-white/[0.04] py-3 pl-4 pr-14 text-foreground leading-relaxed outline-none backdrop-blur-sm transition-all placeholder:text-muted-foreground focus:border-primary/35 focus:ring-1 focus:ring-primary/30"
+                className="w-full min-h-[48px] max-h-[140px] resize-none overflow-y-auto rounded-3xl border border-white/[0.08] bg-white/[0.04] py-2.5 pl-4 pr-14 text-[15px] text-foreground leading-relaxed outline-none backdrop-blur-sm transition-all placeholder:text-muted-foreground focus:border-primary/35 focus:ring-1 focus:ring-primary/30"
                 disabled={isStreaming}
               />
               <motion.button
                 type="submit"
-                disabled={!inputValue.trim() || isStreaming || inputTooLong || (!skipIntroPopups && needsConsent && !acceptLegal)}
+                disabled={!inputValue.trim() || isStreaming || inputTooLong || cannotAffordNext || (!skipIntroPopups && needsConsent && !acceptLegal)}
                 onPointerDown={() => {
-                  if (isStreaming || !inputValue.trim() || inputTooLong) return;
+                  if (isStreaming || !inputValue.trim() || inputTooLong || cannotAffordNext) return;
                   trySendHaptic(lastSendHapticAtRef);
                 }}
                 whileTap={
@@ -1515,6 +1967,11 @@ export default function Chat() {
           </div>
           {/* Nav tabs — part of the unified bottom panel */}
           <div data-bottom-nav className="flex pb-safe">
+            <button type="button" onClick={() => setFeedOpen(true)}
+              className="flex min-h-[44px] flex-1 flex-col items-center justify-center py-2 text-primary">
+              <BookOpen className="size-5" />
+              <span className="mt-0.5 text-[10px] leading-none">Моя лента</span>
+            </button>
             <button
               type="button"
               onClick={() => { if (showProfile) setShowProfile(false); setShowHistory((v) => !v); }}
@@ -1560,8 +2017,8 @@ export default function Chat() {
       />
 
       <PaywallSheet
-        open={Boolean(paywallState?.open)}
-        onClose={closePaywall}
+        open={topUpOpen || Boolean(paywallState?.open)}
+        onClose={() => { setTopUpOpen(false); closePaywall(); }}
         reason={paywallState?.message}
       />
 
