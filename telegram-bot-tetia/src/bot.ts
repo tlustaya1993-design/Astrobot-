@@ -16,6 +16,8 @@ interface SessionData {
 export type BotContext = Context & SessionFlavor<SessionData>;
 
 const TIME_UNKNOWN = "tu";
+const FINALE_CAPTION =
+  "🎙 <i>Так. Всё, я ему отправила. Он сейчас всё рассчитает и пришлёт. Я тебя ему передаю. Я за тебя спокойна. Он надёжный, дотошный, я у него всё спрашиваю уже пару лет. Я поеду по делам, а ты отдыхай здесь спокойно и поболтай с помощником. Ну? Не дадим засранцам испортить твой Новый год, да? Всё, я поехала. Обняла тебя. На связи, дорогая.</i>";
 const MIN_YEAR = 1940;
 const YEARS_PER_PAGE = 12;
 
@@ -68,8 +70,8 @@ function yearKeyboard(page: number): InlineKeyboard {
     if (index % 3 === 2) kb.row();
   });
   if (slice.length % 3 !== 0) kb.row();
-  if (safePage > 0) kb.text("← новее", `yp:${safePage - 1}`);
-  if (safePage < pages - 1) kb.text("старше →", `yp:${safePage + 1}`);
+  if (safePage < pages - 1) kb.text("← РАНЬШЕ", `yp:${safePage + 1}`);
+  if (safePage > 0) kb.text("ПОЗЖЕ →", `yp:${safePage - 1}`);
   return kb;
 }
 
@@ -117,10 +119,10 @@ function formatBirthDate(iso: string): string {
   return `${day}.${month}.${year}`;
 }
 
-/** Свободный ввод времени: `7:04`, `7.04`, `7-04`, `7 04`, `0704`, `704`. */
+/** Свободный ввод времени: `7:04`, `7.04`, `7,04`, `7-04`, `7 04`, `0704`, `704`. */
 export function parseTypedBirthTime(raw: string): string | null {
   const text = raw.trim();
-  const separated = /^(\d{1,2})\s*[:.\-]\s*(\d{2})$/.exec(text) ?? /^(\d{1,2})\s+(\d{2})$/.exec(text);
+  const separated = /^(\d{1,2})\s*[:.,\-]\s*(\d{2})$/.exec(text) ?? /^(\d{1,2})\s+(\d{2})$/.exec(text);
   const compact = /^(\d{3,4})$/.exec(text);
   let hours: number;
   let minutes: number;
@@ -163,14 +165,14 @@ async function askTime(ctx: BotContext): Promise<void> {
   ctx.session.step = "time";
   ctx.session.birthTime = undefined;
   await ctx.reply(
-    "Напишите время рождения в свободной форме, например 07:04 или 0704.\n\nЕсли точное время неизвестно — нажмите кнопку ниже. Дома тогда будут приблизительными, но разбор года всё равно состоится.",
+    "Во сколько родилась? Напиши время, например 07:04 или 0704. Если точное время не знаешь — жми кнопку ниже.",
     { reply_markup: timeKeyboard() },
   );
 }
 
 async function askCity(ctx: BotContext): Promise<void> {
   ctx.session.step = "city";
-  await ctx.reply("И город рождения. Напишите его текстом, лучше как на карте: «Самара» или «Нижний Новгород».");
+  await ctx.reply("Ага, теперь еще город рождения?");
 }
 
 function draftReady(session: SessionData): session is SessionData & {
@@ -190,7 +192,7 @@ async function showSummary(ctx: BotContext): Promise<void> {
   const timeLabel = ctx.session.birthTime ?? "Неизвестно";
   await ctx.reply(
     [
-      "Сверила, что передам знакомому Тёти.",
+      "Проверь: правильно все?",
       "",
       `Дата рождения: ${formatBirthDate(ctx.session.birthDate)}`,
       `Время рождения: ${timeLabel}`,
@@ -206,6 +208,40 @@ async function afterTime(ctx: BotContext): Promise<void> {
     return;
   }
   await askCity(ctx);
+}
+
+async function sendFinaleNote(ctx: BotContext): Promise<void> {
+  const fileId = process.env.FINALE_VIDEO_NOTE_ID?.trim();
+  if (fileId) {
+    try {
+      await ctx.replyWithVideoNote(fileId);
+    } catch (err) {
+      console.error("finale video note failed", err);
+    }
+  }
+  await ctx.reply(FINALE_CAPTION, { parse_mode: "HTML" });
+}
+
+async function pulseTyping(ctx: BotContext, until: Promise<unknown>): Promise<void> {
+  const chatId = ctx.chat?.id;
+  if (!chatId) return;
+  let done = false;
+  void until.finally(() => {
+    done = true;
+  });
+  while (!done) {
+    await ctx.api.sendChatAction(chatId, "typing").catch(() => undefined);
+    if (done) return;
+    await Promise.race([
+      until.then(() => undefined, () => undefined),
+      new Promise((resolve) => setTimeout(resolve, 4000)),
+    ]);
+  }
+}
+
+async function deleteHourglass(ctx: BotContext, messageId: number | undefined): Promise<void> {
+  if (messageId == null || !ctx.chat) return;
+  await ctx.api.deleteMessage(ctx.chat.id, messageId).catch(() => undefined);
 }
 
 async function submit(ctx: BotContext): Promise<void> {
@@ -228,24 +264,44 @@ async function submit(ctx: BotContext): Promise<void> {
     return;
   }
 
-  let result;
-  try {
-    result = await requestYearReading({
-      apiUrl,
-      secret,
-      telegramId: from.id,
-      username: from.username,
-      firstName: from.first_name,
-      birthDate: ctx.session.birthDate,
-      birthTime: ctx.session.birthTime,
-      birthCity: ctx.session.birthCity,
-    });
-  } catch {
+  const reading = requestYearReading({
+    apiUrl,
+    secret,
+    telegramId: from.id,
+    username: from.username,
+    firstName: from.first_name,
+    birthDate: ctx.session.birthDate,
+    birthTime: ctx.session.birthTime,
+    birthCity: ctx.session.birthCity,
+  }).then(
+    (value) => ({ status: "ok" as const, value }),
+    () => ({ status: "error" as const }),
+  );
+  let settledFlag = false;
+  const tracked = reading.then((value) => {
+    settledFlag = true;
+    return value;
+  });
+  await sendFinaleNote(ctx).catch((err) => {
+    console.error("finale video note failed", err);
+  });
+
+  let hourglassId: number | undefined;
+  if (!settledFlag) {
+    const hourglass = await ctx.reply("⏳");
+    hourglassId = hourglass.message_id;
+    await pulseTyping(ctx, tracked);
+  }
+
+  const settled = await tracked;
+  await deleteHourglass(ctx, hourglassId);
+  if (settled.status === "error") {
     ctx.session.submitting = false;
     ctx.session.step = "city";
     await ctx.reply("Связь с знакомым Тёти оборвалась. Напишите город ещё раз через минуту.");
     return;
   }
+  const result = settled.value;
 
   if (!result.ok) {
     ctx.session.submitting = false;
@@ -264,9 +320,9 @@ async function submit(ctx: BotContext): Promise<void> {
   const redirectUrl = result.redirectUrl;
   resetSession(ctx);
 
-  const keyboard = new InlineKeyboard().url("Открыть мой разбор на 2027 год", redirectUrl);
+  const keyboard = new InlineKeyboard().url("Открыть прогноз на 2027", redirectUrl);
   await ctx.reply(
-    "Всё, милая. Данные я передала своему педантичному знакомому — он уже разложил твой 2027 год по полочкам, без лишней лирики. И о пяти вопросах сверху я договорилась за свой счёт. Забирай разбор по кнопке.",
+    "Готово, милая✨",
     { reply_markup: keyboard },
   );
 }
@@ -351,7 +407,6 @@ export function createTetiaBot(token: string): Bot<BotContext> {
     } catch {
       // Сверка уже без кнопок — запрос всё равно один.
     }
-    await ctx.reply("Секунду, передаю координаты...");
     await submit(ctx);
   });
 
@@ -402,6 +457,10 @@ export function createTetiaBot(token: string): Bot<BotContext> {
     await askMonth(ctx);
   });
 
+  bot.on("message:video_note", async (ctx) => {
+    await ctx.reply(`FINALE_VIDEO_NOTE_ID=${ctx.message.video_note.file_id}`);
+  });
+
   bot.on("message:text", async (ctx) => {
     const text = ctx.message.text.trim();
     if (text.startsWith("/")) return;
@@ -409,7 +468,7 @@ export function createTetiaBot(token: string): Bot<BotContext> {
     if (ctx.session.step === "time") {
       const parsed = parseTypedBirthTime(text);
       if (!parsed) {
-        await ctx.reply("Напишите корректное время в формате ЧЧ:ММ, например 07:04. Часы от 00 до 23, минуты от 00 до 59.");
+        await ctx.reply("Не разобрала цифры, дорогая. Напиши в формате ЧЧ:ММ, например 07:04.");
         return;
       }
       ctx.session.birthTime = parsed;
