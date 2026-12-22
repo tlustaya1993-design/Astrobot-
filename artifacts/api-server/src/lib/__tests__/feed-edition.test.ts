@@ -16,7 +16,11 @@ vi.mock("@workspace/db", () => ({
 }));
 vi.mock("../astrology.js", () => ({
   calcNatalChart: () => ({ sunSign: "Водолей" }),
-  calcEphemeris: () => ({ transitAspects: [], moonPhase: { name: "Фаза", emoji: "☾", elongation: 90 } }),
+  calcEphemeris: () => ({
+    planets: [{ planet: "Луна", sign: "Рыбы" }],
+    transitAspects: [],
+    moonPhase: { name: "Растущая Луна", emoji: "☾", elongation: 90, voidOfCourse: false },
+  }),
 }));
 
 function get(sessionId: string) {
@@ -31,7 +35,9 @@ describe("personal feed", () => {
   it("provides the same dated sky notes without personal generation on missed days", () => {
     const notes = skyCalendar("2028-03-01");
     expect(Object.keys(notes)).toHaveLength(31);
-    expect(notes["2028-02-29"]).toContain("50%");
+    expect(notes["2028-02-29"]).toContain("Луна в Рыбах");
+    expect(notes["2028-02-29"]).toContain("Удобно доводить то, что уже начато.");
+    expect(notes["2028-02-29"]).not.toContain("%");
     expect(notes["2028-03-02"]).toBeUndefined();
     expect(skyCalendar("2028-03-01")).toBe(notes);
     expect(model).not.toHaveBeenCalled();

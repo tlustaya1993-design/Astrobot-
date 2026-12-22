@@ -91,7 +91,7 @@ try {
       await button('Построить карту').click();
       await text('Начни с одного дела.').waitFor();
       await button('Моя лента').click();
-      await text('Небо дня · Общая заметка').waitFor();
+      await page.getByText('Общая заметка').waitFor();
       await button('Устала').click();
       await text('Встреча может подождать.').waitFor();
       await button('Моя запись').click();

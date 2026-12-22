@@ -136,6 +136,20 @@ type MeQuota = {
   requestsBalance?: number | null;
 };
 
+function formatChatDay(value: string | Date | null | undefined): string {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+}
+
+function formatChatTime(value: string | Date | null | undefined): string {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+}
+
 function formatConversationDate(value: string | Date | null | undefined): string {
   if (!value) return '';
   const date = value instanceof Date ? value : new Date(value);
@@ -1348,7 +1362,33 @@ export default function Chat() {
         >
           {/* Header */}
           <header className="sticky top-0 z-40 flex min-h-[44px] items-center gap-2 bg-transparent px-3 py-1.5">
-            {showContactChatHeader ? (
+            {feedOpen ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setFeedOpen(false)}
+                  className="p-1.5 -ml-1 rounded-full hover:bg-white/5 text-muted-foreground hover:text-foreground transition shrink-0"
+                  aria-label="К чату"
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+                <div className="flex-1 flex items-center justify-center gap-2">
+                  <div className="w-7 h-7 rounded-full bg-gradient-to-br from-primary to-accent p-[1px]">
+                    <div className="w-full h-full rounded-full bg-background flex items-center justify-center overflow-hidden relative">
+                      <Sparkles className="w-3.5 h-3.5 text-primary/70 absolute" />
+                      <img
+                        src={`${import.meta.env.BASE_URL}images/avatar-bot.png`}
+                        alt="AstroBot"
+                        className="w-full h-full rounded-full object-cover relative z-10"
+                        onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                      />
+                    </div>
+                  </div>
+                  <h2 className="font-display font-semibold text-sm">Моя лента</h2>
+                </div>
+                <div className="w-10 shrink-0" />
+              </>
+            ) : showContactChatHeader ? (
               <>
                 {conversationId ? (
                   <button
@@ -1657,9 +1697,19 @@ export default function Chat() {
                 msg.id === streamingLocalMessageId &&
                 localMsgIdSet.has(msg.id) &&
                 idx === displayMessages.length - 1;
+              const dayLabel = formatChatDay(msg.createdAt);
+              const prevDay = idx > 0 ? formatChatDay(displayMessages[idx - 1]?.createdAt) : '';
+              const timeLabel = formatChatTime(msg.createdAt);
               return (
+              <React.Fragment key={msg.id || idx}>
+              {dayLabel && dayLabel !== prevDay && (
+                <div className="flex justify-center py-1">
+                  <span className="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 text-[11px] text-muted-foreground">
+                    {dayLabel}
+                  </span>
+                </div>
+              )}
               <motion.div
-                key={msg.id || idx}
                 data-chat-row={msg.role}
                 initial={localMsgIdSet.has(msg.id) ? { opacity: 0, y: msg.role === 'user' ? 10 : 5 } : false}
                 animate={{ opacity: 1, y: 0 }}
@@ -1667,22 +1717,25 @@ export default function Chat() {
                 className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
               >
                 {msg.role !== 'user' && (
-                  <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary/20 to-primary/5 border border-primary/25 flex items-center justify-center mr-3 mt-1 shrink-0 overflow-hidden relative">
-                    <Sparkles className="w-4 h-4 text-primary/60 absolute" />
+                  <div className="mt-5 mr-2.5 h-9 w-9 shrink-0 overflow-hidden rounded-full border border-primary/30 bg-gradient-to-br from-primary/25 to-accent/10 relative">
+                    <Sparkles className="absolute inset-0 m-auto h-4 w-4 text-primary/60" />
                     <img
                       src={`${import.meta.env.BASE_URL}images/avatar-bot.png`}
                       alt="Bot"
-                      className="w-full h-full object-cover relative z-10"
+                      className="relative z-10 h-full w-full object-cover"
                       onError={(e) => { e.currentTarget.style.display = 'none'; }}
                     />
                   </div>
                 )}
-                <div className={msg.role === 'user' ? 'max-w-[82%] min-w-0 flex flex-col' : 'flex-1 min-w-0 flex flex-col'}>
+                <div className={msg.role === 'user' ? 'max-w-[82%] min-w-0 flex flex-col items-end' : 'max-w-[88%] min-w-0 flex flex-col'}>
+                  {msg.role !== 'user' && (
+                    <p className="mb-1 px-1 text-[11px] text-primary/80">AstroBot{timeLabel ? ` · ${timeLabel}` : ''}</p>
+                  )}
                   <div
                     className={`min-w-0 ${
                       msg.role === 'user'
-                        ? 'rounded-2xl p-4 bg-[rgba(201,162,39,0.12)] border border-[rgba(201,162,39,0.2)] text-foreground rounded-tr-sm break-words overflow-x-hidden'
-                        : 'rounded-2xl p-5 bg-white/[0.04] border border-white/[0.06] shadow-[0_2px_12px_rgba(0,0,0,0.15)] break-words overflow-x-hidden [&_pre]:max-w-full [&_pre]:overflow-x-auto streaming-message-content'
+                        ? 'chat-bubble-user rounded-[22px] rounded-br-md px-4 py-3 text-foreground break-words overflow-x-hidden'
+                        : 'chat-bubble-bot rounded-[22px] rounded-bl-md px-4 py-3.5 break-words overflow-x-hidden [&_pre]:max-w-full [&_pre]:overflow-x-auto streaming-message-content'
                     }`}
                     style={{ fontSize: '16px', lineHeight: 1.65, fontWeight: 400 }}
                   >
@@ -1765,12 +1818,16 @@ export default function Chat() {
                         Вопрос сохранён. Проверить {formatSavedSituationDate(savedSituation.checkAt)}.
                       </p>
                     )}
+                  {msg.role === 'user' && timeLabel && (
+                    <p className="mt-1 px-1 text-[10px] text-muted-foreground/70">{timeLabel}</p>
+                  )}
                   {msg.content?.trim() && !isStreamingMsg && (
                     <div className={`mt-1.5 flex gap-1.5 ${msg.role === 'user' ? 'self-end' : 'self-start'}`}>
                       <button
                         type="button"
                         onClick={() => copyMessage(String(msg.content))}
-                        className="text-[11px] inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border/60 hover:border-primary/40 hover:text-primary transition"
+                        aria-label="Скопировать"
+                        className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] text-muted-foreground/80 hover:text-primary transition"
                       >
                         <Copy className="w-3 h-3" />
                         Скопировать
@@ -1799,6 +1856,7 @@ export default function Chat() {
                   )}
                 </div>
               </motion.div>
+              </React.Fragment>
               );
             })}
 
@@ -1817,7 +1875,7 @@ export default function Chat() {
                     onError={(e) => { e.currentTarget.style.display = 'none'; }}
                   />
                 </div>
-                <div className="flex-1 min-w-0 prose prose-invert prose-p:leading-relaxed prose-sm max-w-none py-1">
+                <div className="chat-bubble-bot flex-1 min-w-0 rounded-[22px] rounded-bl-md px-4 py-3.5 prose prose-invert prose-p:leading-relaxed prose-sm max-w-none">
                   <p className="text-sm leading-relaxed">
                     {postPaymentStatus === 'checking'
                       ? `Проверяем оплату.${paymentDraft ? ' Вопрос остался в поле — отправлять его сам не буду.' : ''} `
@@ -1947,7 +2005,7 @@ export default function Chat() {
                     ? contactExtendedMode
                       ? 'Прогноз, этапы отношений, сценарий...'
                       : 'Что с ним сейчас, что между вами...'
-                    : 'Спросите звёзды...'
+                    : 'Напиши, что сейчас занимает мысли...'
                 }
                 rows={1}
                 className="w-full min-h-[48px] max-h-[140px] resize-none overflow-y-auto rounded-3xl border border-white/[0.08] bg-white/[0.04] py-2.5 pl-4 pr-14 text-[15px] text-foreground leading-relaxed outline-none backdrop-blur-sm transition-all placeholder:text-muted-foreground focus:border-primary/35 focus:ring-1 focus:ring-primary/30"

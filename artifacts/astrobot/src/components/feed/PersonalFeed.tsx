@@ -112,8 +112,12 @@ export function PersonalFeed({ today, storageKey, sample, edition, chatDates, ca
             <input type="search" aria-label="Поиск по ленте" placeholder="Найти в ленте" className="min-w-0 flex-1 bg-transparent text-sm"
               value={query} onChange={e => { setQuery(e.target.value); if (filter === 'summary') setFilter('all'); }} />
           </label>
-          <input aria-label="Дата ленты" type="date" className="w-[133px] rounded-xl bg-white/5 p-2 text-xs [color-scheme:dark]"
-            value={date} max={today} onChange={e => setDate(e.target.value)} />
+          <label className="relative flex h-[38px] shrink-0 items-center gap-1.5 rounded-xl bg-white/5 px-2.5 text-xs text-muted-foreground">
+            <CalendarDays className="size-4 text-primary" />
+            <span className="max-w-[92px] truncate">{date ? dayTitle(date) : 'Дата'}</span>
+            <input aria-label="Дата ленты" type="date" className="absolute inset-0 cursor-pointer opacity-0"
+              value={date} max={today} onChange={e => setDate(e.target.value)} />
+          </label>
         </div>
         <div className="flex items-center gap-1 text-xs">
           {(['all', 'notes', 'summary'] as const).map((key, i) => (
@@ -149,7 +153,13 @@ export function PersonalFeed({ today, storageKey, sample, edition, chatDates, ca
                     <CalendarDays className="size-4" />{current ? 'Сегодня · ' : ''}{dayTitle(day)} {day.slice(0, 4)}
                     {chat && <span className="ml-auto">Был разговор</span>}
                   </div>
-                  {filter === 'all' && sky && <p className="text-sm text-muted-foreground">Небо дня · {sky}</p>}
+                  {filter === 'all' && sky && (
+                    <div className="rounded-2xl border border-white/10 bg-white/[.025] px-4 py-3 text-sm leading-relaxed text-muted-foreground">
+                      <p className="mb-1 text-[11px] uppercase tracking-wide text-primary/80">Небо дня</p>
+                      <p>{sky}</p>
+                      {!issue && !current && <p className="mt-2 text-xs">Личный выпуск появится, если открыть прогноз в этот день.</p>}
+                    </div>
+                  )}
                   {filter === 'all' && issue && (
                     <div className={`${feedPanel} ${current ? 'border-primary/30 bg-gradient-to-br from-primary/10 to-transparent' : ''}`}>
                       <h2 className="font-display text-lg">{current ? 'Ориентир на сегодня' : 'Прогноз дня'}</h2>
@@ -190,7 +200,7 @@ export function PersonalFeed({ today, storageKey, sample, edition, chatDates, ca
               } catch { setFailed(true); }
             }}>Удалить дневник с этого устройства</button>
           )}
-          {!sample && <p className="text-xs leading-relaxed text-muted-foreground">Даты по UTC. Личные выпуски и дневник остаются в этом браузере. За пропущенные дни доступно общее «Небо дня» за последний месяц.</p>}
+          {!sample && <p className="text-xs leading-relaxed text-muted-foreground">Личный выпуск сохраняется в этом браузере в тот день, когда открыт прогноз. За прошлые дни без выпуска остаётся общее небо. Дневник и даты считаются по UTC.</p>}
         </div>
       </div>
     </section>

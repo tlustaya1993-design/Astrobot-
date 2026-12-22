@@ -1,5 +1,22 @@
 import { calcEphemeris, type EphemerisData } from "./astrology.js";
 
+const SIGN_IN: Record<string, string> = {
+  "Овен": "Овне", "Телец": "Тельце", "Близнецы": "Близнецах", "Рак": "Раке",
+  "Лев": "Льве", "Дева": "Деве", "Весы": "Весах", "Скорпион": "Скорпионе",
+  "Стрелец": "Стрельце", "Козерог": "Козероге", "Водолей": "Водолее", "Рыбы": "Рыбах",
+};
+
+const PHASE_HINT: Record<string, string> = {
+  "Новолуние": "Можно начать тихо, без большого объявления.",
+  "Растущий серп": "Маленький шаг уже считается началом.",
+  "Первая четверть": "Пора выбрать, что делать дальше, а что отложить.",
+  "Растущая Луна": "Удобно доводить то, что уже начато.",
+  "Полнолуние": "Видно, что созрело и что больше не держится.",
+  "Убывающая Луна": "Лучше завершать дела и отпускать лишнее.",
+  "Последняя четверть": "Хороший день для честного итога.",
+  "Убывающий серп": "Можно снизить темп и ничего не доказывать.",
+};
+
 // Common daily publication, independent of visits and profiles. The same
 // calendar can be reconstructed for a missed day without running a model.
 let calendar: { today: string; notes: Record<string, string> } | undefined;
@@ -8,10 +25,13 @@ export function skyCalendar(today: string) {
   const notes: Record<string, string> = {};
   for (let i = 0; i < 31; i++) {
     const noon = new Date(Date.parse(today) + 43_200_000 - i * 86_400_000);
-    const { moonPhase } = calcEphemeris(undefined, noon);
-    const lit = Math.round(50 * (1 - Math.cos(moonPhase.elongation * Math.PI / 180)));
+    const ephem = calcEphemeris(undefined, noon);
+    const moonSign = ephem.planets?.find(planet => planet.planet === "Луна")?.sign;
+    const signIn = moonSign ? SIGN_IN[moonSign] : "";
+    const hint = PHASE_HINT[ephem.moonPhase.name] ?? "Смотри на ритм дня и не торопи его.";
+    const voc = ephem.moonPhase.voidOfCourse ? " Луна без курса: новое лучше не запускать." : "";
     notes[noon.toISOString().slice(0, 10)] =
-      `${moonPhase.emoji} ${moonPhase.name}. Солнце освещает примерно ${lit}% видимой стороны Луны (на 12:00 UTC).`;
+      `${ephem.moonPhase.emoji} ${ephem.moonPhase.name}${signIn ? ` · Луна в ${signIn}` : ""}. ${hint}${voc}`;
   }
   calendar = { today, notes };
   return notes;
