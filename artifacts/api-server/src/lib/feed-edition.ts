@@ -31,7 +31,7 @@ export function skyCalendar(today: string) {
     const hint = PHASE_HINT[ephem.moonPhase.name] ?? "Смотри на ритм дня и не торопи его.";
     const voc = ephem.moonPhase.voidOfCourse ? " Луна без курса: новое лучше не запускать." : "";
     notes[noon.toISOString().slice(0, 10)] =
-      `${ephem.moonPhase.emoji} ${ephem.moonPhase.name}${signIn ? ` · Луна в ${signIn}` : ""}. ${hint}${voc}`;
+      `${ephem.moonPhase.emoji} ${ephem.moonPhase.name}${signIn ? ` · Луна ${moonSign === "Лев" ? "во" : "в"} ${signIn}` : ""}. ${hint}${voc}`;
   }
   calendar = { today, notes };
   return notes;
