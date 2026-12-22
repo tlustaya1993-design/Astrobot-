@@ -157,7 +157,6 @@ export function PersonalFeed({ today, storageKey, sample, edition, chatDates, ca
                     <div className="rounded-2xl border border-white/10 bg-white/[.025] px-4 py-3 text-sm leading-relaxed text-muted-foreground">
                       <p className="mb-1 text-[11px] uppercase tracking-wide text-primary/80">Небо дня</p>
                       <p>{sky}</p>
-                      {!issue && !current && <p className="mt-2 text-xs">Личный выпуск появится, если открыть прогноз в этот день.</p>}
                     </div>
                   )}
                   {filter === 'all' && issue && (
@@ -200,7 +199,7 @@ export function PersonalFeed({ today, storageKey, sample, edition, chatDates, ca
               } catch { setFailed(true); }
             }}>Удалить дневник с этого устройства</button>
           )}
-          {!sample && <p className="text-xs leading-relaxed text-muted-foreground">Личный выпуск сохраняется в этом браузере в тот день, когда открыт прогноз. За прошлые дни без выпуска остаётся общее небо. Дневник и даты считаются по UTC.</p>}
+          {!sample && <p className="text-xs leading-relaxed text-muted-foreground">Личный прогноз сохраняется в этом браузере в тот день, когда ты его открыла. За прошлые дни без такого прогноза остаётся общее небо. Дневник и даты считаются по UTC.</p>}
         </div>
       </div>
     </section>
