@@ -1467,7 +1467,7 @@ export default function Chat() {
               feedOpen
                 ? 'flex flex-col overflow-hidden px-0 py-0'
                 : `overflow-y-auto px-3 py-3 ${
-                    showContactModePicker || showSelfEmptyHero || showPostPaymentGuestHero ? 'flex flex-col' : 'space-y-4'
+                    showContactModePicker || showSelfEmptyHero || showPostPaymentGuestHero ? 'flex flex-col' : ''
                   }`
             }`}
             onTouchStart={stopAutoScroll}
@@ -1505,7 +1505,9 @@ export default function Chat() {
                 }}
               />
             ) : (
-            <>
+            <div className={`chat-thread flex min-w-0 flex-col ${
+              showContactModePicker || showSelfEmptyHero || showPostPaymentGuestHero ? 'min-h-0 flex-1' : ''
+            }`}>
             {isLoading && (
               <div className="flex justify-center py-10">
                 <div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" />
@@ -1590,93 +1592,94 @@ export default function Chat() {
                 </div>
 
                 {showReturningHome ? (
-                  <div className="chat-returning-panel mx-auto flex w-full max-w-md flex-1 flex-col items-center justify-start pt-2 text-center">
-                    <img
-                      src={`${import.meta.env.BASE_URL}images/welcome-astrobot.png`}
-                      alt=""
-                      role="presentation"
-                      width={72}
-                      height={72}
-                      draggable={false}
-                      className="mb-2 h-[4.5rem] w-[4.5rem] shrink-0 object-contain object-center"
-                    />
-                    <h3 className="chat-returning-title mb-1 w-full font-display text-base font-semibold leading-snug text-foreground">
-                      {profileName ? `С возвращением, ${profileName}` : 'С возвращением'}
-                    </h3>
-                    <p className="chat-returning-copy mb-3 w-full text-[12px] leading-relaxed text-muted-foreground">
-                      {lastConversation
-                        ? 'Можно продолжить прошлый разговор или задать новый вопрос.'
-                        : SELF_EMPTY_WELCOME}
-                    </p>
-                    {availableRequests != null && (
-                      <p className="chat-returning-copy mb-3 text-[12px] text-muted-foreground">
-                        Доступно: {formatRequestCount(availableRequests)}
+                  <div className="chat-returning-panel mx-auto flex w-full max-w-md flex-1 flex-col items-center justify-center pt-1 text-center">
+                    <div className="chat-welcome-stage">
+                      <div className="chat-welcome-mascot">
+                        <img
+                          src={`${import.meta.env.BASE_URL}images/welcome-astrobot.png`}
+                          alt=""
+                          role="presentation"
+                          width={360}
+                          height={240}
+                          draggable={false}
+                        />
+                      </div>
+                      <p className="chat-welcome-kicker">Личный астролог</p>
+                      <h3 className="chat-returning-title mb-1.5 w-full font-display text-[1.35rem] font-semibold leading-snug text-foreground">
+                        {profileName ? `С возвращением, ${profileName}` : 'С возвращением'}
+                      </h3>
+                      <p className="chat-returning-copy mb-4 w-full text-[13.5px] leading-relaxed text-foreground/70">
+                        {lastConversation
+                          ? 'Можно продолжить прошлый разговор или задать новый вопрос.'
+                          : SELF_EMPTY_WELCOME}
                       </p>
-                    )}
-                    {savedSituation && (
-                      <button
-                        type="button"
-                        onClick={openSavedSituation}
-                        className="chat-returning-saved mb-2 rounded-xl border border-primary/25 bg-primary/10 px-3 py-2.5 text-left text-sm text-foreground hover:bg-primary/15"
-                      >
-                        <span className="block font-medium">
-                          {isSavedSituationDue(savedSituation)
-                            ? 'Пора вернуться к сохранённому вопросу'
-                            : 'Сохранённый вопрос'}
-                        </span>
-                        <span className="chat-returning-saved-date mt-0.5 block text-[12px] text-muted-foreground">
-                          {isSavedSituationDue(savedSituation)
-                            ? formatSavedSituationDate(savedSituation.checkAt)
-                            : `Проверить ${formatSavedSituationDate(savedSituation.checkAt)}`}
-                        </span>
-                      </button>
-                    )}
-                    <div className="chat-returning-actions flex w-full flex-col gap-2 text-left">
-                      {lastConversation && (
+                      {savedSituation && (
                         <button
                           type="button"
-                          onClick={() => setLocation(`/chat/${lastConversation.id}`)}
-                          className="rounded-xl border border-primary/30 bg-primary/10 px-3 py-2.5 text-left text-sm text-foreground hover:bg-primary/15"
+                          onClick={openSavedSituation}
+                          className="chat-returning-saved mb-2 w-full rounded-2xl border border-primary/25 bg-primary/10 px-3.5 py-3 text-left text-sm text-foreground hover:bg-primary/15"
                         >
-                          <span className="block font-medium">Продолжить последний разговор</span>
-                          <span className="chat-returning-continue-date mt-0.5 block text-[12px] text-muted-foreground">
-                            {formatConversationDate(
-                              (lastConversation as { lastMessageAt?: string | Date }).lastMessageAt
-                                || lastConversation.createdAt,
-                            )}
+                          <span className="block font-medium">
+                            {isSavedSituationDue(savedSituation)
+                              ? 'Пора вернуться к сохранённому вопросу'
+                              : 'Сохранённый вопрос'}
+                          </span>
+                          <span className="chat-returning-saved-date mt-0.5 block text-[12px] text-muted-foreground">
+                            {isSavedSituationDue(savedSituation)
+                              ? formatSavedSituationDate(savedSituation.checkAt)
+                              : `Проверить ${formatSavedSituationDate(savedSituation.checkAt)}`}
                           </span>
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setReturningNewQuestion(true);
-                          requestAnimationFrame(() => inputRef.current?.focus());
-                        }}
-                        className="rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2.5 text-left text-sm text-foreground hover:bg-white/[0.07]"
-                      >
-                        Новый вопрос
-                      </button>
+                      <div className="chat-returning-actions flex w-full flex-col gap-2 text-left">
+                        {lastConversation && (
+                          <button
+                            type="button"
+                            onClick={() => setLocation(`/chat/${lastConversation.id}`)}
+                            className="rounded-2xl border border-primary/30 bg-primary/12 px-3.5 py-3 text-left text-sm text-foreground hover:bg-primary/16"
+                          >
+                            <span className="block font-medium">Продолжить последний разговор</span>
+                            <span className="chat-returning-continue-date mt-0.5 block text-[12px] text-muted-foreground">
+                              {formatConversationDate(
+                                (lastConversation as { lastMessageAt?: string | Date }).lastMessageAt
+                                  || lastConversation.createdAt,
+                              )}
+                            </span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReturningNewQuestion(true);
+                            requestAnimationFrame(() => inputRef.current?.focus());
+                          }}
+                          className="rounded-2xl border border-white/10 bg-white/[0.05] px-3.5 py-3 text-left text-sm text-foreground hover:bg-white/[0.08]"
+                        >
+                          Новый вопрос
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ) : (
-                <div className="chat-hero-welcome flex flex-1 flex-col items-center justify-start pt-1 text-center">
-                  <div className="mx-auto flex w-full max-w-md flex-col items-center">
-                    <img
-                      src={`${import.meta.env.BASE_URL}images/welcome-astrobot.png`}
-                      alt=""
-                      role="presentation"
-                      width={72}
-                      height={72}
-                      draggable={false}
-                      className="mb-2 hidden h-[4.5rem] w-[4.5rem] shrink-0 object-contain object-center min-[360px]:block"
-                    />
-                    <h3 className="mb-1.5 w-full font-display text-base font-semibold leading-snug text-foreground">
+                <div className="chat-hero-welcome flex flex-1 flex-col items-center justify-center pt-1 text-center">
+                  <div className="chat-welcome-stage">
+                    <div className="chat-welcome-mascot">
+                      <img
+                        src={`${import.meta.env.BASE_URL}images/welcome-astrobot.png`}
+                        alt=""
+                        role="presentation"
+                        width={360}
+                        height={240}
+                        draggable={false}
+                      />
+                    </div>
+                    <p className="chat-welcome-kicker">Личный астролог</p>
+                    <h3 className="mb-1.5 w-full font-display text-[1.35rem] font-semibold leading-snug text-foreground">
                       {SELF_EMPTY_HEADING}
                     </h3>
                     <p
                       data-tutorial-id="free-requests"
-                      className="w-full text-[12px] leading-relaxed text-muted-foreground"
+                      className="w-full text-[13.5px] leading-relaxed text-foreground/70"
                     >
                       {SELF_EMPTY_WELCOME}
                     </p>
@@ -1700,13 +1703,13 @@ export default function Chat() {
               const dayLabel = formatChatDay(msg.createdAt);
               const prevDay = idx > 0 ? formatChatDay(displayMessages[idx - 1]?.createdAt) : '';
               const timeLabel = formatChatTime(msg.createdAt);
+              const sameSpeaker = idx > 0 && displayMessages[idx - 1]?.role === msg.role && dayLabel === prevDay;
+              const canCopy = !!msg.content?.trim() && !isStreamingMsg;
               return (
               <React.Fragment key={msg.id || idx}>
               {dayLabel && dayLabel !== prevDay && (
-                <div className="flex justify-center py-1">
-                  <span className="rounded-full border border-white/10 bg-white/[0.04] px-3 py-1 text-[11px] text-muted-foreground">
-                    {dayLabel}
-                  </span>
+                <div className="chat-day-rule" role="separator">
+                  <span>{dayLabel}</span>
                 </div>
               )}
               <motion.div
@@ -1714,30 +1717,36 @@ export default function Chat() {
                 initial={localMsgIdSet.has(msg.id) ? { opacity: 0, y: msg.role === 'user' ? 10 : 5 } : false}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} ${sameSpeaker ? 'mt-1.5' : 'mt-3.5'}`}
               >
                 {msg.role !== 'user' && (
-                  <div className="mt-5 mr-2.5 h-9 w-9 shrink-0 overflow-hidden rounded-full border border-primary/30 bg-gradient-to-br from-primary/25 to-accent/10 relative">
-                    <Sparkles className="absolute inset-0 m-auto h-4 w-4 text-primary/60" />
-                    <img
-                      src={`${import.meta.env.BASE_URL}images/avatar-bot.png`}
-                      alt="Bot"
-                      className="relative z-10 h-full w-full object-cover"
-                      onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                    />
-                  </div>
+                  sameSpeaker ? (
+                    <div className="mr-2.5 w-8 shrink-0" aria-hidden />
+                  ) : (
+                    <div className="chat-bot-avatar mt-0.5 mr-2.5 shrink-0">
+                      <Sparkles className="absolute inset-0 m-auto h-3.5 w-3.5 text-primary/60" />
+                      <img
+                        src={`${import.meta.env.BASE_URL}images/avatar-bot.png`}
+                        alt="Bot"
+                        className="relative z-10 h-full w-full object-cover"
+                        onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                      />
+                    </div>
+                  )
                 )}
-                <div className={msg.role === 'user' ? 'max-w-[82%] min-w-0 flex flex-col items-end' : 'max-w-[88%] min-w-0 flex flex-col'}>
-                  {msg.role !== 'user' && (
-                    <p className="mb-1 px-1 text-[11px] text-primary/80">AstroBot{timeLabel ? ` · ${timeLabel}` : ''}</p>
+                <div className={msg.role === 'user' ? 'flex max-w-[min(82%,28rem)] min-w-0 flex-col items-end' : 'flex min-w-0 max-w-[min(100%,36rem)] flex-1 flex-col'}>
+                  {msg.role !== 'user' && !sameSpeaker && (
+                    <p className="mb-1 px-1 text-[11px] tracking-wide text-primary/70">AstroBot</p>
                   )}
                   <div
-                    className={`min-w-0 ${
+                    className={`min-w-0 w-fit max-w-full ${
                       msg.role === 'user'
-                        ? 'chat-bubble-user rounded-[22px] rounded-br-md px-4 py-3 text-foreground break-words overflow-x-hidden'
-                        : 'chat-bubble-bot rounded-[22px] rounded-bl-md px-4 py-3.5 break-words overflow-x-hidden [&_pre]:max-w-full [&_pre]:overflow-x-auto streaming-message-content'
+                        ? 'chat-bubble-user rounded-[20px] rounded-br-md px-3.5 py-2.5 break-words overflow-x-hidden'
+                        : 'chat-bubble-bot rounded-[20px] rounded-bl-md px-4 py-3 break-words overflow-x-hidden [&_pre]:max-w-full [&_pre]:overflow-x-auto streaming-message-content'
                     }`}
-                    style={{ fontSize: '16px', lineHeight: 1.65, fontWeight: 400 }}
+                    style={msg.role === 'user'
+                      ? { fontSize: '15.5px', lineHeight: 1.5, fontWeight: 500 }
+                      : { fontSize: '16px', lineHeight: 1.65, fontWeight: 400 }}
                   >
                     {msg.role !== 'user' ? (
                       msg.content?.trim() ? (
@@ -1755,7 +1764,24 @@ export default function Chat() {
                           <svg className="w-1.5 h-1.5 text-primary typing-dot" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" /></svg>
                         </div>
                       )
-                    ) : msg.content}
+                    ) : (
+                      <p className="whitespace-pre-wrap">{msg.content}</p>
+                    )}
+                    {(timeLabel || canCopy) && (
+                      <div className="chat-bubble-meta">
+                        {timeLabel && <span className="text-[10px] tabular-nums">{timeLabel}</span>}
+                        {canCopy && (
+                          <button
+                            type="button"
+                            onClick={() => copyMessage(String(msg.content))}
+                            aria-label="Скопировать"
+                            className="chat-copy-btn"
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                   {msg.role === 'assistant' &&
                     !isErrMsg &&
@@ -1774,7 +1800,7 @@ export default function Chat() {
                     !isStreamingMsg &&
                     msg.id === lastFollowUp.messageId &&
                     showSaveSituationOffer && (
-                      <div className="mt-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2.5">
+                      <div className="mt-2.5 px-1">
                         <p className="text-[12px] leading-snug text-muted-foreground">
                           Сохранить этот вопрос и вернуться к нему позже. Напоминание останется в этом браузере, без рассылки.
                         </p>
@@ -1818,21 +1844,9 @@ export default function Chat() {
                         Вопрос сохранён. Проверить {formatSavedSituationDate(savedSituation.checkAt)}.
                       </p>
                     )}
-                  {msg.role === 'user' && timeLabel && (
-                    <p className="mt-1 px-1 text-[10px] text-muted-foreground/70">{timeLabel}</p>
-                  )}
-                  {msg.content?.trim() && !isStreamingMsg && (
-                    <div className={`mt-1.5 flex gap-1.5 ${msg.role === 'user' ? 'self-end' : 'self-start'}`}>
-                      <button
-                        type="button"
-                        onClick={() => copyMessage(String(msg.content))}
-                        aria-label="Скопировать"
-                        className="inline-flex items-center gap-1 rounded-full px-2 py-1 text-[11px] text-muted-foreground/80 hover:text-primary transition"
-                      >
-                        <Copy className="w-3 h-3" />
-                        Скопировать
-                      </button>
-                      {isErrMsg && precedingUserMsg && (
+                  {isErrMsg && canCopy && (
+                    <div className="mt-1.5 flex gap-1.5 self-start">
+                      {precedingUserMsg && (
                         <button
                           type="button"
                           onClick={() => handleRetry(msg.id, String(precedingUserMsg.content), precedingUserMsg.id)}
@@ -1843,7 +1857,7 @@ export default function Chat() {
                           Повторить
                         </button>
                       )}
-                      {isErrMsg && failureCount >= 3 && (
+                      {failureCount >= 3 && (
                         <button
                           type="button"
                           onClick={handleUrgentSupport}
@@ -1866,16 +1880,16 @@ export default function Chat() {
                 animate={{ opacity: 1, y: 0 }}
                 className="flex justify-start"
               >
-                <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary/20 to-primary/5 border border-primary/25 flex items-center justify-center mr-3 mt-1 shrink-0 overflow-hidden relative">
-                  <Sparkles className="w-4 h-4 text-primary/60 absolute" />
+                <div className="chat-bot-avatar mr-2.5 mt-0.5 shrink-0">
+                  <Sparkles className="absolute inset-0 m-auto h-3.5 w-3.5 text-primary/60" />
                   <img
                     src={`${import.meta.env.BASE_URL}images/avatar-bot.png`}
                     alt="Bot"
-                    className="w-full h-full object-cover relative z-10"
+                    className="relative z-10 h-full w-full object-cover"
                     onError={(e) => { e.currentTarget.style.display = 'none'; }}
                   />
                 </div>
-                <div className="chat-bubble-bot flex-1 min-w-0 rounded-[22px] rounded-bl-md px-4 py-3.5 prose prose-invert prose-p:leading-relaxed prose-sm max-w-none">
+                <div className="chat-bubble-bot min-w-0 max-w-[min(100%,36rem)] flex-1 rounded-[20px] rounded-bl-md px-4 py-3 prose prose-invert prose-p:leading-relaxed prose-sm">
                   <p className="text-sm leading-relaxed">
                     {postPaymentStatus === 'checking'
                       ? `Проверяем оплату.${paymentDraft ? ' Вопрос остался в поле — отправлять его сам не буду.' : ''} `
@@ -1912,13 +1926,13 @@ export default function Chat() {
             )}
 
             <div className="h-4 shrink-0" aria-hidden />
-            </>
+            </div>
             )}
           </div>
 
           {/* Bottom: quick prompts + input + nav */}
           <div className="chat-composer-dock shrink-0">
-          <div data-tutorial-id="composer-area">
+          <div className="mx-auto w-full max-w-[42rem]" data-tutorial-id="composer-area">
           {showQuickPrompts && !showReturningHome && (
             <ChatQuickPromptSlider
               prompts={activeQuickPrompts}

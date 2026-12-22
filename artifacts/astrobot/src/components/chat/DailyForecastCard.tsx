@@ -31,8 +31,26 @@ export default function DailyForecastCard({
 
   // The compact chat entry shouldn't generate an unread issue.
   if (!expanded && !forecastText) {
-    return <button className="mb-2 w-full rounded-xl border border-primary/20 p-2 text-xs text-primary"
-      onClick={() => setExpanded(true)}>Прогноз на сегодня · Развернуть</button>;
+    return (
+      <button
+        type="button"
+        className="chat-forecast-entry"
+        onClick={() => setExpanded(true)}
+      >
+        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-primary/25 bg-primary/10 text-lg leading-none">
+          🌙
+        </span>
+        <span className="min-w-0 flex-1">
+          <span className="block text-[11px] font-medium uppercase tracking-[0.12em] text-primary/80">
+            Прогноз на сегодня
+          </span>
+          <span className="mt-0.5 block text-[13px] text-foreground/80">
+            Открыть ориентир дня
+          </span>
+        </span>
+        <ChevronDown className="h-4 w-4 shrink-0 text-primary/70" />
+      </button>
+    );
   }
 
   // A disabled query is idle before the request starts. Do not treat that gap as a failure,
@@ -40,7 +58,10 @@ export default function DailyForecastCard({
   if (!forecastText) {
     if (isFetching || !isError || !isFetched) {
       return (
-        <div className="mx-auto mb-3 w-full max-w-md rounded-2xl border border-primary/20 px-3.5 py-3 text-[13px] text-muted-foreground">
+        <div className="chat-forecast-entry mb-3 text-[13px] text-muted-foreground">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border border-primary/25 bg-primary/10 text-lg leading-none">
+            🌙
+          </span>
           Готовлю прогноз…
         </div>
       );
