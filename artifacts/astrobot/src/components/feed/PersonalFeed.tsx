@@ -15,6 +15,7 @@ type Actions = {
   onSituation: () => void;
   onResolve: () => void;
   saved: SavedSituation | null;
+  embedded?: boolean;
 };
 
 export function LiveFeed(props: Actions) {
@@ -53,7 +54,7 @@ export const feedPanel = 'rounded-2xl border border-white/10 bg-white/[.035] p-4
 export const feedButton = 'rounded-xl border border-primary/30 px-3 py-2 text-[13px] text-primary transition hover:bg-primary/10';
 
 export function PersonalFeed({ today, storageKey, sample, edition, chatDates, calendar, error, retry, saved,
-  onChat, onResolve, onReview, onRead, onSituation, reviews }: Props) {
+  onChat, onResolve, onReview, onRead, onSituation, reviews, embedded }: Props) {
   const [history, setHistory] = useState<Days>(() => sample ?? (storageKey ? readDays(storageKey) : {}));
   const [query, setQuery] = useState('');
   const [date, setDate] = useState('');
@@ -94,14 +95,16 @@ export function PersonalFeed({ today, storageKey, sample, edition, chatDates, ca
       : day === today && <button className={feedButton} onClick={() => onReview(weekQuestion(day), key)}>Подготовить вопрос в чате</button>;
   };
   return (
-    <section aria-label="Моя лента" className="flex min-h-0 flex-1 flex-col bg-background text-foreground">
+    <section aria-label="Моя лента" className={`flex min-h-0 flex-1 flex-col text-foreground ${embedded ? 'bg-transparent' : 'bg-background'}`}>
       <header className="mx-auto w-full max-w-xl space-y-3 px-4 pt-3 pb-2">
-        <div className="flex items-center justify-between gap-2">
-          <h1 className="flex items-center gap-2 font-display text-xl"><Sparkles className="size-5 text-primary" />Моя лента</h1>
-          <button className="flex items-center rounded-full bg-white/5 py-2 pl-2 pr-3 text-sm" onClick={onChat}>
-            <ChevronLeft className="size-4" />Чат
-          </button>
-        </div>
+        {!embedded && (
+          <div className="flex items-center justify-between gap-2">
+            <h1 className="flex items-center gap-2 font-display text-xl"><Sparkles className="size-5 text-primary" />Моя лента</h1>
+            <button className="flex items-center rounded-full bg-white/5 py-2 pl-2 pr-3 text-sm" onClick={onChat}>
+              <ChevronLeft className="size-4" />Чат
+            </button>
+          </div>
+        )}
         {sample && <p className="text-xs text-primary">Пример · 7 дней вымышленного профиля · без списаний</p>}
         <div className="flex items-center gap-2">
           <label className="flex min-w-0 flex-1 items-center gap-2 rounded-xl bg-white/5 px-2 py-2">

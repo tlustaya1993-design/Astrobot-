@@ -91,11 +91,15 @@ router.get("/daily-forecast", async (req, res) => {
       max_tokens: 550,
       temperature: 0.7,
       messages: [{ role: "user", content: editionPrompt(today, basis, weekBasis) }],
-    }).then(response => ({
-      ...parseEdition(response.content.map(block => block.type === "text" ? block.text : "").join("\n")),
-      date: today, basis, weekBasis,
-      moonPhase: { name: ephem.moonPhase?.name ?? "", emoji: ephem.moonPhase?.emoji ?? "🌙" },
-    }));
+    }).then(response => {
+      const raw = response.content.map(block => block.type === "text" ? block.text : "").join("\n");
+      const parsed = parseEdition(raw);
+      return {
+        ...parsed,
+        date: today, basis, weekBasis,
+        moonPhase: { name: ephem.moonPhase?.name ?? "", emoji: ephem.moonPhase?.emoji ?? "🌙" },
+      };
+    });
     cache.set(key, task);
     try {
       res.json(await task);

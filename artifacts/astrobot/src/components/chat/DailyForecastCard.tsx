@@ -26,15 +26,25 @@ export default function DailyForecastCard({
   showFollowUps = true,
 }: Props) {
   const [expanded, setExpanded] = useState(defaultExpanded);
-  const { data, isFetching: loading, isError: error, refetch: loadForecast } = useEdition(expanded);
+  const { data, isFetching, isError, isFetched, refetch: loadForecast } = useEdition(expanded);
+  const forecastText = data?.text?.trim() ?? '';
 
   // The compact chat entry shouldn't generate an unread issue.
-  if (!expanded && !data) {
+  if (!expanded && !forecastText) {
     return <button className="mb-2 w-full rounded-xl border border-primary/20 p-2 text-xs text-primary"
       onClick={() => setExpanded(true)}>Прогноз на сегодня · Развернуть</button>;
   }
 
-  if (error || (!loading && (!data || !data.moonPhase))) {
+  // A disabled query is idle before the request starts. Do not treat that gap as a failure,
+  // and do not replace an already loaded forecast with the retry state.
+  if (!forecastText) {
+    if (isFetching || !isError || !isFetched) {
+      return (
+        <div className="mx-auto mb-3 w-full max-w-md rounded-2xl border border-primary/20 px-3.5 py-3 text-[13px] text-muted-foreground">
+          Готовлю прогноз…
+        </div>
+      );
+    }
     if (!showErrorState && !expanded) return null;
     return (
       <motion.div
@@ -63,9 +73,7 @@ export default function DailyForecastCard({
   }
 
   // Strip leading markdown headings (# Title) and trim
-  const cleanText = data?.text
-    ? data.text.replace(/^#+\s+[^\n]*\n?/, '').trim()
-    : '';
+  const cleanText = forecastText.replace(/^#+\s+[^\n]*\n?/, '').trim();
 
   const sentences = cleanText
     ? cleanText.split(/(?<=[.!?])\s+/).filter(Boolean)
@@ -86,7 +94,7 @@ export default function DailyForecastCard({
         >
           <div className="flex items-center gap-2">
             <span className="text-base leading-none">
-              {loading ? '🌙' : (data?.moonPhase?.emoji ?? '✨')}
+              {isFetching && !forecastText ? '🌙' : (data?.moonPhase?.emoji ?? '✨')}
             </span>
             <div className="text-left">
               <p className="text-[11px] text-primary/70 font-medium tracking-wide uppercase leading-none mb-0.5">

@@ -293,7 +293,8 @@ export default function Chat() {
     request: { headers: getAuthHeaders() },
     query: { queryKey: getListOpenaiConversationsQueryKey(), enabled: Boolean(me?.onboardingDone) && !freshOnboarding },
   });
-  const lastConversation = conversations?.[0] ?? null;
+  const lastConversation = conversations?.find((item) => item.id) ?? null;
+  const profileName = me?.name?.trim() || '';
 
   const { data: conversation, isLoading } = useGetOpenaiConversation(
     conversationId || 0,
@@ -992,6 +993,7 @@ export default function Chat() {
       }
       setNeedsConsent(false);
     }
+    setFeedOpen(false);
     trySendHaptic(lastSendHapticAtRef);
     const text = inputValue.trim();
     // A 402 can create an empty conversation before the payment redirect.
@@ -1053,6 +1055,7 @@ export default function Chat() {
   };
 
   const requestContextSwitch = (nextId: number | null) => {
+    setFeedOpen(false);
     if (nextId === selectedContactId) return;
     if (!conversationId || displayMessages.length === 0) {
       setSelectedContactId(nextId);
@@ -1338,40 +1341,7 @@ export default function Chat() {
   return (
     <>
       <AppLayout immersive>
-        {feedOpen && (
-          <LiveFeed saved={savedSituation}
-            onChat={() => setFeedOpen(false)}
-            onSituation={openSavedSituation}
-            onResolve={() => {
-              if (clearSavedSituation()) setSavedSituation(null);
-              else toast({ title: 'Браузер не смог удалить ситуацию' });
-            }}
-            onRead={id => {
-              if (id !== conversationId && (inputValue.trim() || isStreaming || readPaymentDraft())) {
-                toast({ title: 'Сначала завершите текущий вопрос в чате' });
-                return;
-              }
-              setFeedOpen(false);
-              setLocation(`/chat/${id}`);
-            }}
-            onReview={question => {
-              if (readPaymentDraft() || isStreaming) {
-                toast({ title: 'Сначала завершите текущий вопрос в чате' });
-                return;
-              }
-              if (inputValue.trim() && !window.confirm('Заменить неотправленный текст в чате вопросом о неделе?')) return;
-              setFeedOpen(false);
-              if (conversationId) setLocation('/chat');
-              setSelectedContactId(null);
-              setContactExtendedMode(false);
-              setReturningNewQuestion(true);
-              setInputValue(question);
-              requestAnimationFrame(() => resizeComposer());
-            }}
-          />
-        )}
         <div
-          style={feedOpen ? { display: 'none' } : undefined}
           className="chat-scene min-h-0 min-w-0 flex-1 overflow-x-hidden"
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
@@ -1453,12 +1423,49 @@ export default function Chat() {
           {/* Messages */}
           <div
             ref={messagesScrollRef}
-            className={`flex-1 min-w-0 overflow-y-auto overflow-x-hidden overscroll-y-contain px-3 py-3 [overflow-anchor:none] ${
-              showContactModePicker || showSelfEmptyHero || showPostPaymentGuestHero ? 'flex flex-col' : 'space-y-4'
+            className={`flex-1 min-w-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none] ${
+              feedOpen
+                ? 'flex flex-col overflow-hidden px-0 py-0'
+                : `overflow-y-auto px-3 py-3 ${
+                    showContactModePicker || showSelfEmptyHero || showPostPaymentGuestHero ? 'flex flex-col' : 'space-y-4'
+                  }`
             }`}
             onTouchStart={stopAutoScroll}
             onPointerDown={stopAutoScroll}
           >
+            {feedOpen ? (
+              <LiveFeed embedded saved={savedSituation}
+                onChat={() => setFeedOpen(false)}
+                onSituation={() => { setFeedOpen(false); openSavedSituation(); }}
+                onResolve={() => {
+                  if (clearSavedSituation()) setSavedSituation(null);
+                  else toast({ title: 'Браузер не смог удалить ситуацию' });
+                }}
+                onRead={id => {
+                  if (id !== conversationId && (inputValue.trim() || isStreaming || readPaymentDraft())) {
+                    toast({ title: 'Сначала завершите текущий вопрос в чате' });
+                    return;
+                  }
+                  setFeedOpen(false);
+                  setLocation(`/chat/${id}`);
+                }}
+                onReview={question => {
+                  if (readPaymentDraft() || isStreaming) {
+                    toast({ title: 'Сначала завершите текущий вопрос в чате' });
+                    return;
+                  }
+                  if (inputValue.trim() && !window.confirm('Заменить неотправленный текст в чате вопросом о неделе?')) return;
+                  setFeedOpen(false);
+                  if (conversationId) setLocation('/chat');
+                  setSelectedContactId(null);
+                  setContactExtendedMode(false);
+                  setReturningNewQuestion(true);
+                  setInputValue(question);
+                  requestAnimationFrame(() => resizeComposer());
+                }}
+              />
+            ) : (
+            <>
             {isLoading && (
               <div className="flex justify-center py-10">
                 <div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" />
@@ -1543,12 +1550,23 @@ export default function Chat() {
                 </div>
 
                 {showReturningHome ? (
-                  <div className="chat-returning-panel mx-auto flex w-full max-w-md flex-1 flex-col items-stretch justify-start pt-2 text-left">
-                    <h3 className="chat-returning-title mb-1 font-display text-base font-semibold leading-snug text-foreground">
-                      С возвращением
+                  <div className="chat-returning-panel mx-auto flex w-full max-w-md flex-1 flex-col items-center justify-start pt-2 text-center">
+                    <img
+                      src={`${import.meta.env.BASE_URL}images/welcome-astrobot.png`}
+                      alt=""
+                      role="presentation"
+                      width={72}
+                      height={72}
+                      draggable={false}
+                      className="mb-2 h-[4.5rem] w-[4.5rem] shrink-0 object-contain object-center"
+                    />
+                    <h3 className="chat-returning-title mb-1 w-full font-display text-base font-semibold leading-snug text-foreground">
+                      {profileName ? `С возвращением, ${profileName}` : 'С возвращением'}
                     </h3>
-                    <p className="chat-returning-copy mb-3 text-[12px] leading-relaxed text-muted-foreground">
-                      Можно продолжить прошлый разговор или задать новый вопрос.
+                    <p className="chat-returning-copy mb-3 w-full text-[12px] leading-relaxed text-muted-foreground">
+                      {lastConversation
+                        ? 'Можно продолжить прошлый разговор или задать новый вопрос.'
+                        : SELF_EMPTY_WELCOME}
                     </p>
                     {availableRequests != null && (
                       <p className="chat-returning-copy mb-3 text-[12px] text-muted-foreground">
@@ -1573,7 +1591,7 @@ export default function Chat() {
                         </span>
                       </button>
                     )}
-                    <div className="chat-returning-actions flex flex-col gap-2">
+                    <div className="chat-returning-actions flex w-full flex-col gap-2 text-left">
                       {lastConversation && (
                         <button
                           type="button"
@@ -1836,6 +1854,8 @@ export default function Chat() {
             )}
 
             <div className="h-4 shrink-0" aria-hidden />
+            </>
+            )}
           </div>
 
           {/* Bottom: quick prompts + input + nav */}
@@ -1967,14 +1987,9 @@ export default function Chat() {
           </div>
           {/* Nav tabs — part of the unified bottom panel */}
           <div data-bottom-nav className="flex pb-safe">
-            <button type="button" onClick={() => setFeedOpen(true)}
-              className="flex min-h-[44px] flex-1 flex-col items-center justify-center py-2 text-primary">
-              <BookOpen className="size-5" />
-              <span className="mt-0.5 text-[10px] leading-none">Моя лента</span>
-            </button>
             <button
               type="button"
-              onClick={() => { if (showProfile) setShowProfile(false); setShowHistory((v) => !v); }}
+              onClick={() => { setFeedOpen(false); if (showProfile) setShowProfile(false); setShowHistory((v) => !v); }}
               data-tutorial-id="nav-history"
               aria-label="История диалогов"
               className={`flex-1 flex flex-col items-center justify-center py-2 min-h-[44px] transition-colors touch-manipulation ${showHistory ? 'text-primary' : 'text-muted-foreground'}`}
@@ -1982,9 +1997,14 @@ export default function Chat() {
               <MessageSquare className="w-5 h-5" />
               <span className="text-[10px] mt-0.5 leading-none">История</span>
             </button>
+            <button type="button" onClick={() => { setShowHistory(false); setShowProfile(false); setFeedOpen((v) => !v); }}
+              className={`flex min-h-[44px] flex-1 flex-col items-center justify-center py-2 ${feedOpen ? 'text-primary' : 'text-muted-foreground'}`}>
+              <BookOpen className="size-5" />
+              <span className="mt-0.5 text-[10px] leading-none">Моя лента</span>
+            </button>
             <button
               type="button"
-              onClick={() => { if (showHistory) setShowHistory(false); setShowProfile((v) => !v); }}
+              onClick={() => { setFeedOpen(false); if (showHistory) setShowHistory(false); setShowProfile((v) => !v); }}
               data-tutorial-id="nav-profile"
               aria-label="Профиль"
               className={`flex-1 flex flex-col items-center justify-center py-2 min-h-[44px] transition-colors touch-manipulation ${showProfile ? 'text-primary' : 'text-muted-foreground'}`}

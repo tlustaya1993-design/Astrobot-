@@ -44,6 +44,10 @@ describe("personal feed", () => {
   it("does not substitute a made-up response for a missing mark or day", () => {
     expect(parseEdition("ДЕНЬ: Предложение.").energy).toBeUndefined();
     expect(() => parseEdition("НЕДЕЛЯ: Не прогноз дня")).toThrow();
+    expect(parseEdition("**ДЕНЬ:** Первая строка.\nВторая строка.\n**НЕДЕЛЯ:** Неделя.")).toMatchObject({
+      text: "Первая строка. Вторая строка.",
+      week: "Неделя.",
+    });
   });
   it("coalesces simultaneous requests, omits personal notes, retries failures, isolates profiles", async () => {
     model.mockResolvedValue({ content: [{ type: "text", text: "ДЕНЬ: День.\nНЕДЕЛЯ: Неделя.\nСИЛЫ: Можно.\nПАУЗА: Отдых." }] });

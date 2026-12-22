@@ -41,8 +41,18 @@ ${basis.join("\n")}
 }
 
 export function parseEdition(raw: string) {
-  const part = (label: string) => raw.match(new RegExp(`^\\s*${label}:\\s*([^\\r\\n]+)`, "mi"))?.[1].trim();
-  const text = part("ДЕНЬ") || (!/НЕДЕЛЯ:|СИЛЫ:|ПАУЗА:/i.test(raw) ? raw.trim() : "");
+  const parts: Record<string, string> = {};
+  let label = "";
+  for (const line of raw.split(/\r?\n/)) {
+    const marked = line.match(/^\s*[*_#>\s]*\s*(ДЕНЬ|НЕДЕЛЯ|СИЛЫ|ПАУЗА)\s*[*_]*\s*:\s*[*_]*\s*(.*)$/i);
+    if (marked) {
+      label = marked[1].toUpperCase();
+      parts[label] = marked[2].trim();
+    } else if (label && line.trim()) {
+      parts[label] = `${parts[label]} ${line.trim()}`.trim();
+    }
+  }
+  const text = parts.ДЕНЬ || (!/НЕДЕЛЯ:|СИЛЫ:|ПАУЗА:/i.test(raw) ? raw.trim() : "");
   if (!text) throw new Error("Empty daily forecast");
-  return { text, week: part("НЕДЕЛЯ"), energy: part("СИЛЫ"), rest: part("ПАУЗА") };
+  return { text, week: parts.НЕДЕЛЯ, energy: parts.СИЛЫ, rest: parts.ПАУЗА };
 }
