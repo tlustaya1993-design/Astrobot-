@@ -429,9 +429,6 @@ html.flat-bg-test::after {
 
 .chat-welcome-stage {
   position: relative;
-  display: flex;
-  align-items: center;
-  gap: 8px;
   padding: clamp(10px, 2dvh, 18px) 14px clamp(10px, 2dvh, 18px) 6px;
   border-radius: 1.6rem;
   border: 1px solid rgba(232, 196, 104, 0.18);
@@ -517,40 +514,6 @@ html.keyboard-open .chat-welcome-panel {
 
 }
 
-@media (max-width: 360px) {
-
-  .chat-returning-saved {
-    padding-top: 0.5rem;
-    padding-bottom: 0.5rem;
-  }
-}
-
-@media (max-height: 500px) {
-  .chat-returning-continue-date {
-    display: none;
-  }
-
-  .chat-returning-actions {
-    flex-direction: row;
-    gap: 0.4rem;
-  }
-
-  .chat-returning-actions > button {
-    flex: 1 1 0;
-    padding-top: 0.45rem;
-    padding-bottom: 0.45rem;
-  }
-
-  .chat-returning-saved {
-    margin-bottom: 0.4rem;
-    padding-top: 0.4rem;
-    padding-bottom: 0.4rem;
-  }
-
-  .chat-returning-saved-date {
-    margin-top: 0.1rem;
-  }
-}
 
 .chat-compat-chip {
   box-shadow: 0 0 16px rgba(120, 70, 255, 0.18);

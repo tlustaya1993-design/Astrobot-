@@ -149,12 +149,6 @@ function formatChatTime(value: string | Date | null | undefined): string {
   return date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
 }
 
-function formatConversationDate(value: string | Date | null | undefined): string {
-  if (!value) return '';
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) return '';
-  return date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
-}
 
 function selfPrompts(): QuickPrompt[] {
   return [
@@ -306,7 +300,9 @@ export default function Chat() {
     request: { headers: getAuthHeaders() },
     query: { queryKey: getListOpenaiConversationsQueryKey(), enabled: Boolean(me?.onboardingDone) && !freshOnboarding },
   });
-  const lastConversation = conversations?.find((item) => item.id) ?? null;
+  const lastConversation = conversations?.find((item) =>
+    item.id && (!('hasQuestions' in item) || item.hasQuestions === true)
+  );
   const profileName = me?.name?.trim() || '';
 
   const { data: conversation, isLoading } = useGetOpenaiConversation(
@@ -1607,70 +1603,60 @@ export default function Chat() {
 
                 <div className="chat-welcome-panel mx-auto flex w-full max-w-md grow flex-col justify-center gap-2 pt-3">
                   <div className="chat-welcome-stage">
-                    <div className="chat-welcome-mascot">
-                      <img src={`${import.meta.env.BASE_URL}images/welcome-astrobot.png`} alt="" width={360} height={240} draggable={false} />
+                    <div className="flex items-center gap-2">
+                      <div className="chat-welcome-mascot">
+                        <img src={`${import.meta.env.BASE_URL}images/welcome-astrobot.png`} alt="" width={360} height={240} draggable={false} />
+                      </div>
+                      <div className="min-w-0 [overflow-wrap:anywhere]">
+                        <h3 className="mb-1 font-display text-lg font-semibold leading-tight">
+                          {showReturningHome
+                            ? profileName ? `С возвращением, ${profileName}!` : 'С возвращением!'
+                            : SELF_EMPTY_HEADING}
+                        </h3>
+                        <p data-tutorial-id={showReturningHome ? undefined : 'free-requests'} className="text-sm leading-snug text-foreground/75">
+                          {showReturningHome && lastConversation
+                            ? 'Продолжим прошлый разговор или начнём новый?'
+                            : SELF_EMPTY_WELCOME}
+                        </p>
+                      </div>
                     </div>
-                    <div className="min-w-0 [overflow-wrap:anywhere]">
-                      <h3 className="mb-1 font-display text-lg font-semibold leading-tight">
-                        {showReturningHome
-                          ? profileName ? `С возвращением, ${profileName}!` : 'С возвращением!'
-                          : SELF_EMPTY_HEADING}
-                      </h3>
-                      <p data-tutorial-id={showReturningHome ? undefined : 'free-requests'} className="text-sm leading-snug text-foreground/75">
-                        {showReturningHome && lastConversation
-                          ? 'Продолжим прошлый разговор или начнём новый?'
-                          : SELF_EMPTY_WELCOME}
-                      </p>
-                    </div>
-                  </div>
-                  {showReturningHome && (
-                    <>
-                      {savedSituation && (
+                    {showReturningHome && lastConversation && (
+                      <div className="mx-2 mt-3 border-t border-white/10 pt-2">
                         <button
                           type="button"
-                          onClick={openSavedSituation}
-                          className="chat-returning-saved mb-2 w-full rounded-2xl border border-primary/25 bg-primary/10 px-3.5 py-3 text-left text-sm text-foreground hover:bg-primary/15"
+                          onClick={() => setLocation(`/chat/${lastConversation.id}`)}
+                          className="group flex min-h-11 w-full items-center gap-3 text-left"
                         >
-                          <span className="block font-medium">
-                            {isSavedSituationDue(savedSituation)
-                              ? 'Пора вернуться к сохранённому вопросу'
-                              : 'Сохранённый вопрос'}
-                          </span>
-                          <span className="chat-returning-saved-date mt-0.5 block text-[12px] text-muted-foreground">
-                            {isSavedSituationDue(savedSituation)
-                              ? formatSavedSituationDate(savedSituation.checkAt)
-                              : `Проверить ${formatSavedSituationDate(savedSituation.checkAt)}`}
-                          </span>
-                        </button>
-                      )}
-                      <div className="chat-returning-actions flex w-full flex-col gap-2 text-left">
-                        {lastConversation && (
-                          <button
-                            type="button"
-                            onClick={() => setLocation(`/chat/${lastConversation.id}`)}
-                            className="rounded-2xl border border-primary/30 bg-primary/12 px-3.5 py-3 text-left text-sm text-foreground hover:bg-primary/16"
-                          >
-                            <span className="block font-medium">Продолжить последний разговор</span>
-                            <span className="chat-returning-continue-date mt-0.5 block text-[12px] text-muted-foreground">
-                              {formatConversationDate(
-                                (lastConversation as { lastMessageAt?: string | Date }).lastMessageAt
-                                  || lastConversation.createdAt,
-                              )}
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-sm font-medium text-primary group-hover:underline">
+                              Продолжить последний разговор
                             </span>
-                          </button>
-                        )}
+                            <span className="mt-1 line-clamp-2 text-sm text-foreground/85 [overflow-wrap:anywhere]">
+                              {lastConversation.title?.trim() || 'Разговор с АстроБотом'}
+                            </span>
+                          </span>
+                          <ChevronLeft className="size-5 shrink-0 rotate-180 text-primary" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
                             setReturningNewQuestion(true);
-                            requestAnimationFrame(() => inputRef.current?.focus());
+                            inputRef.current?.focus();
                           }}
-                          className="rounded-2xl border border-white/10 bg-white/[0.05] px-3.5 py-3 text-left text-sm text-foreground hover:bg-white/[0.08]"
+                          className="mt-1 min-h-11 text-sm font-medium text-primary hover:underline"
                         >
-                          Новый вопрос
+                          + Новый вопрос
                         </button>
                       </div>
-                    </>
+                    )}
+                  </div>
+                  {showReturningHome && savedSituation && (
+                    <button type="button" onClick={openSavedSituation}
+                      className="min-h-11 px-2 text-left text-sm text-primary hover:underline">
+                      {isSavedSituationDue(savedSituation)
+                        ? 'Пора вернуться к сохранённому вопросу'
+                        : `Сохранённый вопрос · проверить ${formatSavedSituationDate(savedSituation.checkAt)}`}
+                    </button>
                   )}
                 </div>
               </motion.div>

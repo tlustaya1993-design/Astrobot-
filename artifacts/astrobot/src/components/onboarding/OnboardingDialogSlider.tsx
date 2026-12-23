@@ -1,4 +1,6 @@
 import React, { useEffect, useState } from 'react';
+import * as Dialog from '@radix-ui/react-dialog';
+import { X, ZoomIn, ZoomOut } from 'lucide-react';
 import {
   Carousel,
   CarouselContent,
@@ -51,6 +53,8 @@ export function OnboardingDialogSlider({
   const [api, setApi] = useState<CarouselApi>();
   const [index, setIndex] = useState(0);
   const [paused, setPaused] = useState(false);
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [zoomed, setZoomed] = useState(false);
   const [reduceMotion, setReduceMotion] = useState(false);
   const slide = SLIDES[index] ?? SLIDES[0];
 
@@ -77,12 +81,12 @@ export function OnboardingDialogSlider({
   }, [api, onSlideChange]);
 
   useEffect(() => {
-    if (!api || paused || reduceMotion) return;
+    if (!api || paused || previewOpen || reduceMotion) return;
     const id = window.setInterval(() => {
       api.scrollNext();
     }, 4200);
     return () => window.clearInterval(id);
-  }, [api, paused, reduceMotion]);
+  }, [api, paused, previewOpen, reduceMotion]);
 
   return (
     <div
@@ -116,12 +120,46 @@ export function OnboardingDialogSlider({
           <CarouselContent className="onboarding-dialog-slider-track ml-0">
             {SLIDES.map((item) => (
               <CarouselItem key={item.id} className="onboarding-dialog-slider-item basis-full pl-0">
-                <img
-                  src={item.src}
-                  alt={item.alt}
-                  className="onboarding-dialog-shot"
-                  draggable={false}
-                />
+                <Dialog.Root onOpenChange={(open) => {
+                  setPreviewOpen(open);
+                  setZoomed(false);
+                }}>
+                  <Dialog.Trigger
+                    type="button"
+                    tabIndex={item === slide ? 0 : -1}
+                    className="relative mx-auto block max-w-full cursor-zoom-in rounded-2xl"
+                    aria-label={`Увеличить: ${item.alt}`}
+                  >
+                    <img src={item.src} alt={item.alt} className="onboarding-dialog-shot" draggable={false} />
+                    <span className="absolute bottom-1 right-1 rounded-full bg-background/90 p-2 text-primary">
+                      <ZoomIn size={18} />
+                    </span>
+                  </Dialog.Trigger>
+                  <Dialog.Portal>
+                    <Dialog.Overlay className="fixed inset-0 z-[250] bg-black/90" />
+                    <Dialog.Content
+                      aria-describedby={undefined}
+                      className="fixed inset-x-0 top-0 z-[251] mx-auto flex h-[100dvh] max-w-xl flex-col bg-background pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]"
+                      onKeyDown={(event) => event.stopPropagation()}
+                    >
+                      <div className="flex items-center px-3 py-1">
+                        <Dialog.Title className="flex-1 font-semibold">{item.category}</Dialog.Title>
+                        <button type="button" className="grid size-11 place-items-center text-primary"
+                          aria-label={zoomed ? 'Уменьшить' : 'Увеличить вдвое'}
+                          onClick={() => setZoomed(!zoomed)}>
+                          {zoomed ? <ZoomOut /> : <ZoomIn />}
+                        </button>
+                        <Dialog.Close className="grid size-11 place-items-center" aria-label="Закрыть">
+                          <X />
+                        </Dialog.Close>
+                      </div>
+                      <div className="min-h-0 flex-1 overflow-auto overscroll-contain">
+                        <img src={item.src} alt={item.alt} draggable={false}
+                          className={cn('h-auto max-w-none', zoomed ? 'w-[200%]' : 'w-full')} />
+                      </div>
+                    </Dialog.Content>
+                  </Dialog.Portal>
+                </Dialog.Root>
               </CarouselItem>
             ))}
           </CarouselContent>
