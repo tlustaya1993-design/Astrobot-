@@ -127,11 +127,11 @@ function pronounsByGender(gender: Gender): {
 
 const SELF_EMPTY_HEADING = 'Привет, я твой АстроБот!';
 const CHAT_STARTERS = [
-  'О чём поговорим?',
-  'Что у тебя на уме?',
-  'С чего начнём?',
-  'Что хочется прояснить?',
-  'Я слушаю.',
+  'О чём спросим звёзды?',
+  'Астро помощь готова к работе',
+  'Посмотрим небо?',
+  'Что хочется прояснить у транзитов?',
+  'Слушаю тебя. спрашиваю небо',
   'Что обсудим?',
   'Какой вопрос на душе?',
   'Давай разберёмся.',
@@ -1204,7 +1204,15 @@ export default function Chat() {
     handledNewChat.current = newChatCount;
   }, [conversationId, showSelfEmptyHero, feedOpen, owner, newChatCount]);
   const showReturningHome = showSelfEmptyHero && !freshOnboarding && !starter;
-  const activeQuickPrompts = selectedContactId != null ? contactPromptSet : selfPrompts();
+  const promptsBelowWelcome = showSelfEmptyHero && !starter;
+  const quickPrompts = showQuickPrompts && !feedOpen && !isStreamVisibleHere && (
+    <ChatQuickPromptSlider
+      prompts={selectedContactId != null ? contactPromptSet : selfPrompts()}
+      onSelect={setInputValue}
+      reduceMotion={reduceMotion}
+      variant={selectedContactId == null ? 'starter' : 'default'}
+    />
+  );
 
   useEffect(() => {
     followUpFetchAbortRef.current?.abort();
@@ -1698,6 +1706,7 @@ export default function Chat() {
                       </div>
                     )}
                   </div>
+                  {promptsBelowWelcome && quickPrompts}
                   {showReturningHome && savedSituation && (
                     <button type="button" onClick={openSavedSituation}
                       className="min-h-11 px-2 text-left text-sm text-primary hover:underline">
@@ -1954,14 +1963,7 @@ export default function Chat() {
           {/* Bottom: quick prompts + input + nav */}
           <div className="chat-composer-dock shrink-0">
           <div className="mx-auto w-full max-w-[42rem]" data-tutorial-id="composer-area">
-          {showQuickPrompts && !showReturningHome && !(showSelfEmptyHero && starter) && (
-            <ChatQuickPromptSlider
-              prompts={activeQuickPrompts}
-              onSelect={setInputValue}
-              reduceMotion={reduceMotion}
-              variant={selectedContactId == null ? 'starter' : 'default'}
-            />
-          )}
+          {!promptsBelowWelcome && quickPrompts}
           <div className="px-4 pb-2 pt-0">
             <p className="pb-1 text-center text-[11px] leading-tight text-muted-foreground/70">
               АстроБот может допускать ошибки. Проверяйте важную информацию.
