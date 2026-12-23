@@ -1334,6 +1334,21 @@ export default function Chat() {
     if (!last || last.role !== 'assistant' || !last.content?.trim() || isErrorMessage(last.content)) {
       return { messageId: null, chips: [] };
     }
+    if (openReadingAtTop) {
+      const questions = [
+        ['✨', 'Какой месяц станет для меня поворотным?'],
+        ['💰', 'Где меня ждут деньги в 2027 году?'],
+        ['❤️', 'Что изменится в личной жизни?'],
+        ['⚠️', 'Когда мне стоит быть осторожнее?'],
+        ['🚀', 'Какую возможность нельзя упустить?'],
+      ];
+      return {
+        messageId: last.id,
+        chips: questions.map(([icon, prompt], index) => ({
+          intentId: `tetia.2027.${index}`, label: `${icon} ${prompt}`, prompt,
+        })),
+      };
+    }
     const userMessages = displayMessages
       .filter((m) => m.role === 'user' && m.content?.trim())
       .map((m) => String(m.content).trim());
@@ -1354,6 +1369,7 @@ export default function Chat() {
 
     return { messageId: last.id, chips };
   }, [
+    openReadingAtTop,
     displayMessages,
     isLoading,
     isStreamVisibleHere,
@@ -1794,16 +1810,26 @@ export default function Chat() {
                     {idx === 0 && isYearReading && (
                       <header className="mb-4">
                         <div
-                          className="relative -mx-4 -mt-3 mb-4 overflow-hidden px-4 py-5 text-center text-white"
+                          className="relative -mx-4 -mt-3 mb-4 flex items-center justify-center overflow-hidden px-2 py-2 text-center text-white"
                           style={{ background: 'radial-gradient(ellipse at bottom, #236359, #10243d 85%)' }}
                         >
                           <span aria-hidden className="absolute left-3 top-2 text-xl text-white/70">❄</span>
                           <span aria-hidden className="absolute bottom-3 right-3 text-white/70">❄</span>
-                          <div aria-hidden className="text-amber-200">✧　🎄　✧</div>
-                          <h2 className="mt-1 text-sm font-medium tracking-wide">Твой прогноз на</h2>
-                          <div className="font-serif text-4xl tracking-widest text-amber-100">2027</div>
+                          <img
+                            src={`${import.meta.env.BASE_URL}images/mascot/new-year.png`}
+                            width={1292} height={1218}
+                            className="relative h-auto w-[48%] max-w-44"
+                            alt="Астробот в новогодней шапке с бенгальским огнём"
+                          />
+                          <h2 className="px-1 text-sm font-medium tracking-wide">
+                            <span aria-hidden className="block text-amber-200">✧　✦　✧</span>
+                            Твой прогноз на
+                            <span className="block font-serif text-4xl tracking-widest text-amber-100">2027</span>
+                          </h2>
                         </div>
-                        Привет! Я AstroBot. Рад, что ты здесь ✨ Давай посмотрим, что ждёт тебя в новом году.
+                        <p>Привет! Меня зовут Астробот, я — твой астрологический подельник 😉</p>
+                        <p className="mt-3">Тётя попросила меня посмотреть твой 2027 год. Я посмотрел, вышло круто! Прочитай и задавай мне вопросы.</p>
+                        <p className="mt-3">У тебя есть 5 бесплатных запросов. Можешь потратить 3 из них, чтобы влюбиться в меня. Потому что я в тебя уже! 🥰</p>
                       </header>
                     )}
                     {msg.role !== 'user' ? (
