@@ -126,6 +126,33 @@ function pronounsByGender(gender: Gender): {
 }
 
 const SELF_EMPTY_HEADING = 'Привет, я твой АстроБот!';
+const CHAT_STARTERS = [
+  'О чём поговорим?',
+  'Что у тебя на уме?',
+  'С чего начнём?',
+  'Что хочется прояснить?',
+  'Я слушаю.',
+  'Что обсудим?',
+  'Какой вопрос на душе?',
+  'Давай разберёмся.',
+];
+
+// Keep the same rotation in memory if the browser blocks local storage.
+const welcomeMemory = new Map<string, string>();
+
+function nextChatStarter(owner: string, explicit: boolean) {
+  const key = `astrobot:welcome:${owner}`;
+  const today = new Date().toDateString();
+  let previous = welcomeMemory.get(key);
+  try { previous = localStorage.getItem(key) ?? previous; } catch { /* private browsing */ }
+  const [day, last] = previous?.split('|') ?? [];
+  const greet = !explicit && day !== today;
+  const index = greet ? -1 : ((Number(last ?? -1) + 1) % CHAT_STARTERS.length);
+  const value = `${today}|${index}`;
+  welcomeMemory.set(key, value);
+  try { localStorage.setItem(key, value); } catch { /* use memory */ }
+  return greet ? null : CHAT_STARTERS[index];
+}
 const SELF_EMPTY_WELCOME = 'Что тебя волнует сегодня? Давай разберёмся вместе.';
 
 type MeQuota = {
@@ -274,7 +301,9 @@ export default function Chat() {
   const [freshOnboarding] = useState(() => {
     try { return sessionStorage.getItem(FRESH_ONBOARDING_KEY) === '1'; } catch { return false; }
   });
-  const [returningNewQuestion, setReturningNewQuestion] = useState(false);
+  const [starter, setStarter] = useState<string | null>(null);
+  const [newChatCount, setNewChatCount] = useState(0);
+  const startNewQuestion = () => setNewChatCount((count) => count + 1);
   const [feedOpen, setFeedOpen] = useState(false);
   const [topUpOpen, setTopUpOpen] = useState(false);
   const owner = getSessionId();
@@ -1160,7 +1189,21 @@ export default function Chat() {
     showPostPaymentRegisterNudge && !isLoggedIn && !showPostPaymentGuestHero;
   const showSelfEmptyHero =
     isNew && !isLoading && selectedContactId == null && !showPostPaymentGuestHero;
-  const showReturningHome = showSelfEmptyHero && !freshOnboarding && !returningNewQuestion;
+  const lastEntry = useRef<string | null>(null);
+  const handledNewChat = useRef(0);
+  useLayoutEffect(() => {
+    if (conversationId) {
+      lastEntry.current = null;
+      return;
+    }
+    if (!showSelfEmptyHero || feedOpen) return;
+    const entry = `${owner}:${newChatCount}`;
+    if (lastEntry.current === entry) return;
+    lastEntry.current = entry;
+    setStarter(nextChatStarter(owner, handledNewChat.current !== newChatCount));
+    handledNewChat.current = newChatCount;
+  }, [conversationId, showSelfEmptyHero, feedOpen, owner, newChatCount]);
+  const showReturningHome = showSelfEmptyHero && !freshOnboarding && !starter;
   const activeQuickPrompts = selectedContactId != null ? contactPromptSet : selfPrompts();
 
   useEffect(() => {
@@ -1509,7 +1552,7 @@ export default function Chat() {
                   if (conversationId) setLocation('/chat');
                   setSelectedContactId(null);
                   setContactExtendedMode(false);
-                  setReturningNewQuestion(true);
+                  startNewQuestion();
                   setInputValue(question);
                   requestAnimationFrame(() => resizeComposer());
                 }}
@@ -1586,7 +1629,12 @@ export default function Chat() {
               </motion.div>
             )}
 
-            {showSelfEmptyHero && (
+            {showSelfEmptyHero && starter && (
+              <h2 className="my-auto px-2 text-center font-display text-2xl font-medium leading-tight">
+                {starter}
+              </h2>
+            )}
+            {showSelfEmptyHero && !starter && (
               <motion.div
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
@@ -1640,7 +1688,7 @@ export default function Chat() {
                         <button
                           type="button"
                           onClick={() => {
-                            setReturningNewQuestion(true);
+                            startNewQuestion();
                             inputRef.current?.focus();
                           }}
                           className="mt-1 min-h-11 text-sm font-medium text-primary hover:underline"
@@ -1906,7 +1954,7 @@ export default function Chat() {
           {/* Bottom: quick prompts + input + nav */}
           <div className="chat-composer-dock shrink-0">
           <div className="mx-auto w-full max-w-[42rem]" data-tutorial-id="composer-area">
-          {showQuickPrompts && !showReturningHome && (
+          {showQuickPrompts && !showReturningHome && !(showSelfEmptyHero && starter) && (
             <ChatQuickPromptSlider
               prompts={activeQuickPrompts}
               onSelect={setInputValue}
@@ -2082,6 +2130,11 @@ export default function Chat() {
 
       <HistoryDrawer
         open={showHistory}
+        onNewChat={() => {
+          setFeedOpen(false);
+          setSelectedContactId(null);
+          startNewQuestion();
+        }}
         onClose={() => setShowHistory(false)}
         onLoginClick={() => setShowAuthModal(true)}
       />
