@@ -871,8 +871,8 @@ export function calcNatalChart(
   return chart;
 }
 
-export function calcEphemeris(natalChart?: NatalChart): EphemerisData {
-  const now = new Date();
+export function calcEphemeris(natalChart?: NatalChart, asOf?: Date): EphemerisData {
+  const now = asOf ?? new Date();
   const jd  = dateToJD(
     now.getUTCFullYear(), now.getUTCMonth() + 1, now.getUTCDate(),
     now.getUTCHours(),    now.getUTCMinutes()
@@ -1475,9 +1475,10 @@ function getPlanetLonByRuName(ruName: Planet, jd: number): number {
  */
 export function calcTransitPerfections(
   transitAspects: TransitAspect[],
-  _natalChart: NatalChart
+  _natalChart: NatalChart,
+  asOf?: Date,
 ): TransitWithPerfection[] {
-  const now = new Date();
+  const now = asOf ?? new Date();
   const nowJD = dateToJD(
     now.getUTCFullYear(), now.getUTCMonth() + 1, now.getUTCDate(),
     now.getUTCHours(), now.getUTCMinutes()

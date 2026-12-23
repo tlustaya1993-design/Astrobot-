@@ -67,7 +67,7 @@ export function DateInput({ value, onChange, className }: DateInputProps) {
         maxLength={10}
         className={cn(
           "w-full bg-card/50 backdrop-blur-sm border rounded-xl text-foreground",
-          "focus:outline-none focus:ring-1 transition-all duration-300 px-4 py-3.5",
+          "focus:outline-none focus:ring-1 transition-all duration-300 px-4 py-3 text-base",
           error
             ? "border-red-500 focus:border-red-500 focus:ring-red-500/50"
             : "border-border focus:border-primary focus:ring-primary/50",

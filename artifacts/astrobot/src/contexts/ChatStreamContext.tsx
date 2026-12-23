@@ -2,11 +2,13 @@ import React, { createContext, useCallback, useContext, useState } from "react";
 import { useLocation } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
 import { getSessionId, getAuthHeaders } from "@/lib/session";
-import { recordAiSuccess } from "@/lib/pwa-hints";
+import { recordChatAiSuccess } from "@/lib/pwa-hints";
+import { writePaymentDraft } from "@/lib/payment-draft";
 import {
   createOpenaiConversation,
   getListOpenaiConversationsQueryKey,
   getGetOpenaiConversationQueryKey,
+  getGetMeQueryKey,
   OpenaiMessage,
 } from "@workspace/api-client-react";
 
@@ -228,7 +230,19 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
             continue fetchRetry;
           }
 
-          setLocalMessages((prev) => prev.filter((m) => m.id !== streamingAssistantId));
+          if (res.status === 402) {
+            writePaymentDraft({
+              text: content,
+              conversationId: targetId ?? null,
+              contactId: contactId ?? null,
+              contactExtendedMode: Boolean(contactExtendedMode),
+            });
+            setLocalMessages((prev) =>
+              prev.filter((m) => m.id !== streamingAssistantId && m.id !== tempUserMsg.id),
+            );
+          } else {
+            setLocalMessages((prev) => prev.filter((m) => m.id !== streamingAssistantId));
+          }
           let message = `Ошибка сервера (${res.status})`;
           let payloadMeta: { freeRemaining?: number; required?: number; balance?: number } =
             {};
@@ -365,8 +379,9 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
       }
 
       setFailureCount(0);
-      recordAiSuccess();
+      recordChatAiSuccess(getSessionId());
       queryClient.invalidateQueries({ queryKey: getGetOpenaiConversationQueryKey(targetId) });
+      queryClient.invalidateQueries({ queryKey: getGetMeQueryKey() });
     } catch (error) {
       clearRequestTimeout();
       console.error("Chat error:", error);
@@ -379,6 +394,7 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
       const noPrefix = isRateLimit || errorCode === 413 || errorCode === 500;
       if (errorCode === 402) {
         hadSendError = true;
+        queryClient.invalidateQueries({ queryKey: getGetMeQueryKey() });
         return;
       }
       hadSendError = true;

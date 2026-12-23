@@ -5,6 +5,7 @@ import {
   listPublicTables,
 } from "@workspace/db";
 import { logger } from "./logger.js";
+import { ensureModelUsageTable } from "./model-usage.js";
 import { applyOneTimeCreditGrants } from "./one-time-credit-grants.js";
 import { sendTelegramAlert } from "./telegram-alert.js";
 
@@ -107,6 +108,11 @@ export function startDbInitInBackground(
 
     try {
       await withTimeout(runMigrations(pool), MIGRATIONS_TIMEOUT_MS, "DB migrations");
+      try {
+        await withTimeout(ensureModelUsageTable(pool), MIGRATIONS_TIMEOUT_MS, "Model usage table");
+      } catch {
+        logger.warn("Could not initialize daily model usage table");
+      }
       status = "ready";
       lastError = undefined;
       const tables = await listPublicTables(pool);

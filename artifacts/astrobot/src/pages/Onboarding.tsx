@@ -1,9 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useLocation } from 'wouter';
 import {
-  User,
   Sparkles,
   ArrowRight,
   ChevronLeft,
@@ -12,16 +11,17 @@ import {
   MapPin,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { DateInput } from '@/components/ui/DateInput';
+import { TimeInput } from '@/components/ui/TimeInput';
 import { CityAutocomplete } from '@/components/ui/CityAutocomplete';
-import { useGetMe, useUpsertMe, UpsertUserBody } from '@workspace/api-client-react';
+import { getGetMeQueryKey, useGetMe, useUpsertMe, UpsertUserBody } from '@workspace/api-client-react';
 import { getAuthHeaders } from '@/lib/session';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/context/AuthContext';
 import { FRESH_ONBOARDING_KEY } from '@/context/TutorialContext';
 import { ONBOARDING_THEME_COLOR } from '@/lib/onboardingTheme';
 import { ConsentCheckboxText, recordConsent } from '@/components/legal/ConsentCheckbox';
+import { OnboardingDialogSlider } from '@/components/onboarding/OnboardingDialogSlider';
 
 const slideVariants = {
   enter: { x: 40, opacity: 0 },
@@ -30,7 +30,7 @@ const slideVariants = {
 };
 
 const ctaButtonClass =
-  'rounded-xl min-h-12 font-semibold border-0 bg-gradient-to-r from-[#c9a227] via-[#e8d18c] to-[#f4e4a8] text-[#1a1508] shadow-[0_0_28px_rgba(212,175,55,0.42),0_4px_20px_rgba(0,0,0,0.35)] hover:brightness-105 hover:shadow-[0_0_32px_rgba(212,175,55,0.5)] transition-[filter,box-shadow] disabled:opacity-50 disabled:shadow-none disabled:hover:brightness-100';
+  'rounded-xl min-h-11 text-[15px] font-semibold border-0 bg-gradient-to-r from-[#c9a227] via-[#e0c56a] to-[#edd98a] text-[#1a1508] shadow-[0_8px_20px_rgba(0,0,0,0.28)] hover:brightness-105 transition-[filter,box-shadow] disabled:opacity-50 disabled:shadow-none disabled:hover:brightness-100';
 
 function hasCitySelection(data: UpsertUserBody): boolean {
   return Boolean(
@@ -47,22 +47,22 @@ const backLinkClass =
 
 function OnboardingShell({
   step,
-  icon,
   title,
   subtitle,
   children,
   footer,
   onLogin,
   contentClassName,
+  mascotSrc = `${import.meta.env.BASE_URL}images/mascot/hello.png`,
 }: {
   step: number;
-  icon: React.ReactNode;
   title: string;
-  subtitle: string;
+  subtitle: React.ReactNode;
   children: React.ReactNode;
   footer: React.ReactNode;
   onLogin: () => void;
   contentClassName?: string;
+  mascotSrc?: string;
 }) {
   return (
     <div className="flex h-full min-h-0 w-full flex-col px-4">
@@ -70,7 +70,7 @@ function OnboardingShell({
         className="onboarding-header relative z-20 shrink-0 bg-transparent pb-2"
         style={{ paddingTop: 'max(0.5rem, env(safe-area-inset-top, 0px))' }}
       >
-        <div className="mx-auto flex w-full max-w-sm items-center justify-between gap-3">
+        <div className="onboarding-shell-width mx-auto flex w-full items-center justify-between gap-3">
           <button
             type="button"
             onClick={onLogin}
@@ -99,28 +99,34 @@ function OnboardingShell({
                 />
               ))}
             </div>
-            <p className="text-xs text-muted-foreground/80 whitespace-nowrap">Шаг {step} из 3</p>
+            <p className="text-[11px] text-muted-foreground/80 whitespace-nowrap">Шаг {step} из 3</p>
           </div>
         </div>
       </header>
 
       <main
         className={cn(
-          'min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain px-2 flex flex-col justify-center',
+          'min-h-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-y-contain px-2 flex flex-col justify-start',
           contentClassName,
         )}
       >
-        <div className="mx-auto my-auto w-full max-w-sm py-4">
-          <div className="relative mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-full border border-primary/25 bg-secondary/90 shadow-[0_0_28px_rgba(212,175,55,0.28),inset_0_1px_0_rgba(255,255,255,0.12)] ring-2 ring-primary/20">
-            <div
-              className="pointer-events-none absolute inset-[-20%] rounded-full bg-primary/15 blur-2xl"
-              aria-hidden
-            />
-            <div className="relative z-[1] text-primary">{icon}</div>
+        <div className="onboarding-shell-width mx-auto my-auto w-full py-3 [@media(max-height:640px)]:my-0 [@media(max-height:640px)]:py-1">
+          <div className="onboarding-stage">
+            <div className="onboarding-hero">
+              <div className="onboarding-mascot" aria-hidden={false}>
+                <img
+                  src={mascotSrc}
+                  alt="AstroBot"
+                  draggable={false}
+                />
+              </div>
+              <div className="onboarding-hero-copy">
+                <h1 className="text-[1.35rem] sm:text-2xl font-display font-semibold text-center mb-1 tracking-tight">{title}</h1>
+                <p className="text-muted-foreground text-center text-[13px] mb-3 leading-relaxed">{subtitle}</p>
+              </div>
+            </div>
+            {children}
           </div>
-          <h1 className="text-2xl sm:text-3xl font-display font-bold text-center mb-1">{title}</h1>
-          <p className="text-muted-foreground text-center text-sm mb-4 leading-relaxed">{subtitle}</p>
-          {children}
         </div>
       </main>
 
@@ -128,7 +134,7 @@ function OnboardingShell({
         className="relative z-20 shrink-0 px-2 pt-1"
         style={{ paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom, 0px))' }}
       >
-        <div className="mx-auto w-full max-w-sm">{footer}</div>
+        <div className="onboarding-shell-width mx-auto w-full">{footer}</div>
       </footer>
     </div>
   );
@@ -140,7 +146,7 @@ export default function Onboarding() {
   const { openAuthModal } = useAuth();
   const { data: me, isLoading: isMeLoading } = useGetMe({
     request: { headers: getAuthHeaders() },
-    query: { retry: 1 },
+    query: { queryKey: getGetMeQueryKey(), retry: 1 },
   });
   const [step, setStep] = useState(1);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -149,6 +155,11 @@ export default function Onboarding() {
   const [isCitySelected, setIsCitySelected] = useState(false);
   const [cityDraft, setCityDraft] = useState('');
   const [acceptLegal, setAcceptLegal] = useState(false);
+  const [mascotSrc, setMascotSrc] = useState(`${import.meta.env.BASE_URL}images/mascot/hello.png`);
+  const handleSlideChange = useCallback((id: 'relationships' | 'career' | 'state') => {
+    const pose = id === 'career' ? 'step.png' : id === 'state' ? 'cheer.png' : 'hello.png';
+    setMascotSrc(`${import.meta.env.BASE_URL}images/mascot/${pose}`);
+  }, []);
   const [formData, setFormData] = useState<UpsertUserBody>({
     name: '',
     birthDate: '',
@@ -408,6 +419,7 @@ export default function Onboarding() {
       await upsertMutation.mutateAsync({
         data: {
           ...formData,
+          name: formData.name?.trim() || undefined,
           birthTime: birthTimeUnknown ? '12:00' : formData.birthTime,
           birthTimeUnknown,
           onboardingDone: true,
@@ -469,28 +481,20 @@ export default function Onboarding() {
             >
               <OnboardingShell
                 step={1}
-                icon={<Sparkles className="h-6 w-6 drop-shadow-[0_0_10px_rgba(212,175,55,0.55)]" />}
-                title="Добро пожаловать"
-                subtitle="Ваш личный AI-астролог. Начнём с того, чтобы познакомиться."
+                title="Привет, я AstroBot"
+                subtitle="Можно спросить про отношения, карьеру или самочувствие. Сначала покажу, как я отвечаю и что предлагаю дальше."
+                mascotSrc={mascotSrc}
                 onLogin={() => openAuthModal('login')}
                 footer={
                   <Button
-                    className={cn('w-full max-w-sm mx-auto block', ctaButtonClass)}
+                    className={cn('w-full mx-auto block', ctaButtonClass)}
                     onClick={handleNext}
-                    disabled={!formData.name?.trim()}
                   >
-                    Продолжить <ArrowRight className="w-4 h-4 ml-1 inline" />
+                    Хочу попробовать <ArrowRight className="w-4 h-4 ml-1 inline" />
                   </Button>
                 }
               >
-                <Input
-                  icon={<User className="w-5 h-5" />}
-                  placeholder="Ваше имя"
-                  value={formData.name || ''}
-                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                  onKeyDown={(e) => e.key === 'Enter' && formData.name?.trim() && handleNext()}
-                  onFocus={(e) => scrollFocusedFieldIntoView(e.currentTarget)}
-                />
+                <OnboardingDialogSlider onSlideChange={handleSlideChange} />
               </OnboardingShell>
             </motion.div>
           )}
@@ -507,12 +511,12 @@ export default function Onboarding() {
             >
               <OnboardingShell
                 step={2}
-                icon={<Sparkles className="h-6 w-6 drop-shadow-[0_0_10px_rgba(212,175,55,0.55)]" />}
-                title="Когда вы родились?"
-                subtitle="Точные данные нужны для расчёта натальной карты."
+                title="Дата рождения"
+                subtitle="А ты знаешь, что я даю 3 бесплатных запроса, чтобы показать тебе, на что я способен?"
+                mascotSrc={`${import.meta.env.BASE_URL}images/mascot/smile.png`}
                 onLogin={() => openAuthModal('login')}
                 footer={
-                  <div className="space-y-3 w-full max-w-sm mx-auto">
+                  <div className="space-y-2.5 w-full mx-auto">
                     <button type="button" onClick={handleBack} className={backLinkClass}>
                       ← Назад
                     </button>
@@ -526,7 +530,7 @@ export default function Onboarding() {
                   </div>
                 }
               >
-                <div className="space-y-4 rounded-2xl border border-border/50 bg-card/30 p-4 relative z-10">
+                <div className="onboarding-form-panel space-y-3 p-3.5 relative z-10">
                   <div className="space-y-1.5">
                     <label className="text-xs font-medium text-muted-foreground pl-1 flex items-center gap-1.5">
                       <Calendar className="h-3.5 w-3.5 text-primary" />
@@ -543,16 +547,14 @@ export default function Onboarding() {
                       <Clock className="h-3.5 w-3.5 text-primary" />
                       Время рождения
                     </label>
-                    <input
-                      type="time"
+                    <TimeInput
                       value={birthTimeUnknown ? '12:00' : (formData.birthTime || '')}
-                      onChange={(e) => {
+                      onChange={(time) => {
                         setBirthTimeUnknown(false);
-                        setFormData({ ...formData, birthTime: e.target.value });
+                        setFormData({ ...formData, birthTime: time });
                       }}
                       disabled={birthTimeUnknown}
-                      onFocus={(e) => scrollFocusedFieldIntoView(e.currentTarget)}
-                      className="w-full bg-card/50 backdrop-blur-sm border border-border rounded-xl text-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/50 transition-all duration-300 px-4 py-3.5 disabled:opacity-60"
+                      onFocus={(el) => scrollFocusedFieldIntoView(el)}
                     />
                   </div>
 
@@ -593,12 +595,22 @@ export default function Onboarding() {
             >
               <OnboardingShell
                 step={3}
-                icon={<MapPin className="h-6 w-6 drop-shadow-[0_0_10px_rgba(212,175,55,0.55)]" />}
-                title="Где вы родились?"
-                subtitle="Введите название города и выберите его из списка."
+                title="Город рождения"
+                subtitle={(
+                  <>
+                    А ещё я веду твою персональную астрологическую ленту с прогнозами и итогами на день, неделю и месяц. Я не просто астролог, я - твой астрологический подельник!{' '}
+                    <img
+                      src={`${import.meta.env.BASE_URL}images/mascot/smile-face.png`}
+                      alt=""
+                      className="onboarding-smile-face"
+                      draggable={false}
+                    />
+                  </>
+                )}
+                mascotSrc={`${import.meta.env.BASE_URL}images/mascot/hello.png`}
                 onLogin={() => openAuthModal('login')}
                 footer={
-                  <div className="space-y-3 w-full max-w-sm mx-auto">
+                  <div className="space-y-2.5 w-full mx-auto">
                     {errorMsg && (
                       <p className="text-red-400 text-sm text-center bg-red-500/10 rounded-xl px-3 py-2">
                         {errorMsg}
@@ -630,7 +642,7 @@ export default function Onboarding() {
                   </div>
                 }
               >
-                <div className="space-y-2 rounded-2xl border border-border/50 bg-card/30 p-4">
+                <div className="onboarding-form-panel space-y-2 p-3.5">
                   <label className="text-xs font-medium text-muted-foreground pl-1 flex items-center gap-1.5">
                     <MapPin className="h-3.5 w-3.5 text-primary" />
                     Город рождения

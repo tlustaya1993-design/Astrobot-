@@ -115,7 +115,7 @@ export async function downloadLogicalBackup(
   return payload;
 }
 
-async function restorePayload(client: PoolClient, backup: LogicalBackupPayload) {
+export async function restorePayload(client: PoolClient, backup: LogicalBackupPayload) {
   const contactIdMap = new Map<number, number>();
   const conversationIdMap = new Map<number, number>();
   const ticketIdMap = new Map<number, number>();
@@ -128,14 +128,17 @@ async function restorePayload(client: PoolClient, backup: LogicalBackupPayload) 
           tone_preferred_depth, tone_preferred_style, tone_emotional_sensitivity, tone_familiarity_level,
           requests_balance, requests_used, is_test,
           consent_accepted_at, consent_version, consent_ip, consent_user_agent,
-          created_at, updated_at
+          created_at, updated_at,
+          telegram_id, telegram_username, source, skip_intro_popups, intro_conversation_id,
+          free_requests_limit
         ) VALUES (
           $1,$2,$3,$4,$5,$6,COALESCE($7,false),
           $8,$9,$10,$11,$12,COALESCE($13,'ru'),COALESCE($14,false),
           $15,$16,$17,$18,
           COALESCE($19,0),COALESCE($20,0),COALESCE($21,false),
           $22,$23,$24,$25,
-          COALESCE($26,NOW()),COALESCE($27,NOW())
+          COALESCE($26,NOW()),COALESCE($27,NOW()),
+          $28,$29,$30,COALESCE($31,false),$32,$33
         )
         ON CONFLICT (session_id) DO UPDATE SET
           email = COALESCE(EXCLUDED.email, users.email),
@@ -162,6 +165,11 @@ async function restorePayload(client: PoolClient, backup: LogicalBackupPayload) 
           consent_version = COALESCE(users.consent_version, EXCLUDED.consent_version),
           consent_ip = COALESCE(users.consent_ip, EXCLUDED.consent_ip),
           consent_user_agent = COALESCE(users.consent_user_agent, EXCLUDED.consent_user_agent),
+          telegram_id = COALESCE(users.telegram_id, EXCLUDED.telegram_id),
+          telegram_username = COALESCE(users.telegram_username, EXCLUDED.telegram_username),
+          source = COALESCE(users.source, EXCLUDED.source),
+          skip_intro_popups = users.skip_intro_popups OR EXCLUDED.skip_intro_popups,
+          intro_conversation_id = COALESCE(users.intro_conversation_id, EXCLUDED.intro_conversation_id),
           updated_at = NOW()`,
       [
         row.session_id,
@@ -191,6 +199,12 @@ async function restorePayload(client: PoolClient, backup: LogicalBackupPayload) 
         row.consent_user_agent,
         row.created_at,
         row.updated_at,
+        row.telegram_id,
+        row.telegram_username,
+        row.source,
+        row.skip_intro_popups,
+        row.intro_conversation_id,
+        row.free_requests_limit ?? null, // Old backups predate web quotas; conflicts keep the live quota.
       ],
     );
   }

@@ -30,12 +30,13 @@ import {
 interface Props {
   open: boolean;
   onClose: () => void;
+  onNewChat: () => void;
   onLoginClick: () => void;
 }
 
 const DRAWER_BOTTOM = 'calc(2.5rem + env(safe-area-inset-bottom, 0px))';
 
-export default function HistoryDrawer({ open, onClose, onLoginClick }: Props) {
+export default function HistoryDrawer({ open, onClose, onNewChat, onLoginClick }: Props) {
   const [, setLocation] = useLocation();
   const queryClient = useQueryClient();
   const { isLoggedIn, email } = useAuth();
@@ -47,7 +48,7 @@ export default function HistoryDrawer({ open, onClose, onLoginClick }: Props) {
 
   const { data: conversations, isLoading } = useListOpenaiConversations({
     request: { headers: getAuthHeaders() },
-    query: { enabled: open },
+    query: { queryKey: getListOpenaiConversationsQueryKey(), enabled: open },
   });
   const hasConversations = (conversations?.length ?? 0) > 0;
 
@@ -166,7 +167,7 @@ export default function HistoryDrawer({ open, onClose, onLoginClick }: Props) {
                 onNavigate={onClose}
               />
 
-              <ChatMenuNewChatButton onClick={() => openChat()} />
+              <ChatMenuNewChatButton onClick={() => { onNewChat(); openChat(); }} />
 
               <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 {hasConversations && <ChatMenuSectionTitle>Недавние диалоги</ChatMenuSectionTitle>}

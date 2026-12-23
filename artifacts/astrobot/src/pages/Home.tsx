@@ -2,7 +2,9 @@ import React, { useEffect, useState } from 'react';
 import { useLocation } from 'wouter';
 import { useQueryClient } from '@tanstack/react-query';
 import { ApiError, getGetMeQueryKey, useGetMe } from '@workspace/api-client-react';
-import { getAuthHeaders } from '@/lib/session';
+import { getAuthHeaders, getSessionId } from '@/lib/session';
+import { markSkipIntroPopups } from '@/lib/pwa-hints';
+import { readTetiaEntry } from '@/lib/tetia-entry';
 import { Button } from '@/components/ui/button';
 
 const BOOT_TIMEOUT_MS = 20_000;
@@ -26,6 +28,7 @@ export default function Home() {
   const { data: user, isLoading, isFetching, error, refetch } = useGetMe({
     request: { headers: getAuthHeaders() },
     query: {
+      queryKey: getGetMeQueryKey(),
       retry(failureCount, err) {
         return isDbWarmupError(err) && failureCount < 12;
       },
@@ -51,8 +54,15 @@ export default function Home() {
   useEffect(() => {
     if (bootFailed || !bootReady) return;
 
+    const tetia = readTetiaEntry(user);
+    if (tetia.skipIntro) markSkipIntroPopups(getSessionId());
+
     if (user?.onboardingDone) {
-      setLocation('/chat', { replace: true });
+      if (tetia.skipIntro && tetia.conversationId) {
+        setLocation(`/chat/${tetia.conversationId}`, { replace: true });
+      } else {
+        setLocation('/chat', { replace: true });
+      }
     } else {
       setLocation('/onboarding', { replace: true });
     }

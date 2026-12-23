@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useCallback, useLayoutEffect } from
 import { createPortal } from 'react-dom';
 import { MapPin, Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { catalogCityLabel, searchCityCatalog, type CatalogCity } from '@/lib/city-catalog';
 
 interface CityResult {
   display_name: string;
@@ -30,6 +31,19 @@ interface Props {
   onDraftChange?: (draft: string) => void;
 }
 
+function catalogToResult(city: CatalogCity): CityResult {
+  return {
+    display_name: catalogCityLabel(city),
+    lat: String(city.lat),
+    lon: String(city.lng),
+    address: {
+      city: city.name,
+      state: city.region,
+      country: city.country,
+    },
+  };
+}
+
 function getCityLabel(result: CityResult): string {
   const a = result.address;
   if (!a) {
@@ -54,8 +68,16 @@ export function CityAutocomplete({
   const [results, setResults] = useState<CityResult[]>([]);
   const [isOpen, setIsOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
+  const [searchIssue, setSearchIssue] = useState<'empty' | 'error' | null>(null);
+  const [usedFallback, setUsedFallback] = useState(false);
+  const [fallbackReason, setFallbackReason] = useState<'empty' | 'error' | null>(null);
   const [selectedIndex, setSelectedIndex] = useState(-1);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const typedRef = useRef(false);
+  const queryRef = useRef(query);
+  const searchSeqRef = useRef(0);
+  queryRef.current = query;
+  const abortRef = useRef<AbortController | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const prevVvHeightRef = useRef<number | null>(null);
@@ -69,28 +91,74 @@ export function CityAutocomplete({
 
   const search = useCallback(async (q: string) => {
     if (q.trim().length < 2) {
+      abortRef.current?.abort();
       setResults([]);
       setIsOpen(false);
+      setSearchIssue(null);
+      setUsedFallback(false);
+      setFallbackReason(null);
+      setIsLoading(false);
       return;
     }
+    const seq = ++searchSeqRef.current;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const timeoutId = window.setTimeout(() => controller.abort(), 8000);
     setIsLoading(true);
+    setSearchIssue(null);
+    setUsedFallback(false);
+    setFallbackReason(null);
+    const applyFallback = (issue: 'empty' | 'error') => {
+      const fallback = searchCityCatalog(q).map(catalogToResult);
+      if (fallback.length > 0) {
+        setResults(fallback);
+        setUsedFallback(true);
+        setFallbackReason(issue);
+        setSearchIssue(null);
+      } else {
+        setResults([]);
+        setUsedFallback(false);
+        setFallbackReason(null);
+        setSearchIssue(issue);
+      }
+      setIsOpen(true);
+      setSelectedIndex(-1);
+    };
     try {
       const url = `https://nominatim.openstreetmap.org/search?q=${encodeURIComponent(q)}&format=json&limit=8&addressdetails=1`;
       const res = await fetch(url, {
         headers: { 'Accept-Language': 'ru,en' },
+        signal: controller.signal,
       });
-      const data: CityResult[] = await res.json();
-      const unique = data.filter((r, i, arr) => {
+      if (!res.ok) {
+        throw new Error(`city search failed: ${res.status}`);
+      }
+      const data: unknown = await res.json();
+      if (!Array.isArray(data)) {
+        throw new Error('city search returned unexpected payload');
+      }
+      if (seq !== searchSeqRef.current) return;
+      const unique = (data as CityResult[]).filter((r, i, arr) => {
         const label = getCityLabel(r);
         return arr.findIndex(x => getCityLabel(x) === label) === i;
       }).slice(0, 5);
-      setResults(unique);
-      setIsOpen(unique.length > 0);
-      setSelectedIndex(-1);
+      if (unique.length > 0) {
+        setResults(unique);
+        setUsedFallback(false);
+        setFallbackReason(null);
+        setSearchIssue(null);
+        setIsOpen(true);
+        setSelectedIndex(-1);
+      } else {
+        applyFallback('empty');
+      }
     } catch {
-      setResults([]);
+      if (seq !== searchSeqRef.current) return;
+      applyFallback('error');
     } finally {
-      setIsLoading(false);
+      window.clearTimeout(timeoutId);
+      if (seq === searchSeqRef.current) setIsLoading(false);
     }
   }, []);
 
@@ -119,7 +187,7 @@ export function CityAutocomplete({
 
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    if (query === value) return;
+    if (!typedRef.current) return;
     debounceRef.current = setTimeout(() => void search(query), 350);
     return () => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
@@ -127,13 +195,15 @@ export function CityAutocomplete({
   }, [query, value, search]);
 
   useEffect(() => {
+    if (typedRef.current && value === queryRef.current) return;
     setQuery(value);
+    typedRef.current = false;
   }, [value]);
 
   useLayoutEffect(() => {
-    if (!isOpen || results.length === 0) return;
+    if (!isOpen || (results.length === 0 && !searchIssue)) return;
     updateListPosition();
-  }, [isOpen, results, updateListPosition]);
+  }, [isOpen, results, searchIssue, updateListPosition]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -189,8 +259,12 @@ export function CityAutocomplete({
 
   const handleSelect = (result: CityResult) => {
     const label = getCityLabel(result);
+    typedRef.current = false;
     setQuery(label);
     setIsOpen(false);
+    setSearchIssue(null);
+    setUsedFallback(false);
+    setFallbackReason(null);
     onChange(label, parseFloat(result.lat), parseFloat(result.lon));
   };
 
@@ -222,6 +296,7 @@ export function CityAutocomplete({
           value={query}
           onChange={e => {
             const next = e.target.value;
+            typedRef.current = true;
             setQuery(next);
             onDraftChange?.(next);
             // Очищаем выбор только при полном очищении инпута.
@@ -237,7 +312,7 @@ export function CityAutocomplete({
           onKeyDown={handleKeyDown}
           onFocus={(e) => {
             onFocusInput?.(e.currentTarget);
-            if (results.length > 0) {
+            if (results.length > 0 || searchIssue) {
               setIsOpen(true);
               updateListPosition();
             }
@@ -256,7 +331,7 @@ export function CityAutocomplete({
             "text-foreground placeholder:text-muted-foreground",
             "focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/50",
             "transition-all duration-300",
-            "px-4 py-3.5 pl-11",
+            "px-4 py-3 pl-11 text-base",
             className
           )}
         />
@@ -264,7 +339,7 @@ export function CityAutocomplete({
 
       {typeof document !== 'undefined' &&
         isOpen &&
-        results.length > 0 &&
+        (results.length > 0 || searchIssue) &&
         createPortal(
           <div
             ref={listRef}
@@ -274,7 +349,16 @@ export function CityAutocomplete({
             onTouchCancel={() => { isTouchingDropdownRef.current = false; }}
             className="bg-card border border-border rounded-xl shadow-xl shadow-black/50 overflow-hidden overscroll-contain"
           >
-            {results.map((result, i) => (
+            {results.length > 0 ? (
+              <>
+                {usedFallback && (
+                  <p className="px-4 py-2 text-[12px] leading-snug text-muted-foreground border-b border-white/5">
+                    {fallbackReason === 'error'
+                      ? 'Поиск городов сейчас недоступен. Показаны совпадения из запасного списка.'
+                      : 'В основном поиске город не найден. Показаны совпадения из запасного списка.'}
+                  </p>
+                )}
+                {results.map((result, i) => (
               <button
                 key={`${result.lat}-${result.lon}-${i}`}
                 type="button"
@@ -289,7 +373,25 @@ export function CityAutocomplete({
                 <MapPin className="w-4 h-4 text-primary shrink-0" />
                 <span className="text-sm text-foreground">{getCityLabel(result)}</span>
               </button>
-            ))}
+                ))}
+              </>
+            ) : (
+              <div className="px-4 py-3 space-y-2">
+                <p className="text-sm text-muted-foreground">
+                  {searchIssue === 'error'
+                    ? 'Не удалось найти город. Проверьте подключение.'
+                    : 'Город не найден. Уточните название.'}
+                </p>
+                <button
+                  type="button"
+                  onPointerDown={(e) => e.preventDefault()}
+                  onClick={() => { void search(query); }}
+                  className="text-sm text-primary hover:text-primary/80 transition-colors"
+                >
+                  Повторить поиск
+                </button>
+              </div>
+            )}
           </div>,
           document.body,
         )}

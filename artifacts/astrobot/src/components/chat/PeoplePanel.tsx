@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Plus, Trash2, Users } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { useLocation } from 'wouter';
 import { getAuthHeaders } from '@/lib/session';
 import { toast } from '@/hooks/use-toast';
 import AddContactModal from './AddContactModal';
@@ -38,7 +37,6 @@ export default function PeoplePanel({
   onboardingHighlightAdd = false,
 }: PeoplePanelProps) {
   const { avatarConfig } = useAvatarSync();
-  const [, setLocation] = useLocation();
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [showModal, setShowModal] = useState(false);
   const [openedContact, setOpenedContact] = useState<Contact | null>(null);
@@ -110,11 +108,7 @@ export default function PeoplePanel({
         <motion.button
           whileTap={{ scale: 0.93 }}
           onClick={() => {
-            if (selectedContactId !== null) {
-              onSelect(null);
-              return;
-            }
-            setLocation('/profile');
+            if (selectedContactId !== null) onSelect(null);
           }}
           className={`flex items-center gap-1.5 pl-1 pr-2.5 py-1 rounded-full text-sm font-medium shrink-0 transition-all border ${
             selectedContactId === null

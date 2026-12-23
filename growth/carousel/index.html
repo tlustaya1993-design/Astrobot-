@@ -1,0 +1,529 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <title>Астробот — карусель</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { width: 1080px; height: 1350px; overflow: hidden; background: #0a0912; }
+    .slide { display: none; }
+    html[data-n="1"] #s1,
+    html[data-n="2"] #s2,
+    html[data-n="3"] #s3,
+    html[data-n="4"] #s4,
+    html[data-n="5"] #s5,
+    html[data-n="6"] #s6,
+    html[data-n="7"] #s7,
+    html[data-n="8"] #s8,
+    html[data-n="9"] #s9,
+    html[data-n="10"] #s10,
+    html[data-n="11"] #s11,
+    html[data-n="12"] #s12,
+    html[data-n="13"] #s13 { display: flex; }
+
+    .slide {
+      width: 1080px;
+      height: 1350px;
+      padding: 92px 84px 72px;
+      flex-direction: column;
+      position: relative;
+      color: #f7f3ec;
+      font-family: Manrope, "Segoe UI", sans-serif;
+      background:
+        radial-gradient(ellipse 90% 46% at 50% -8%, rgba(138, 96, 196, 0.42), transparent 58%),
+        radial-gradient(ellipse 36% 28% at 100% 108%, rgba(232, 209, 140, 0.14), transparent 60%),
+        linear-gradient(180deg, #2d2152 0%, #161024 40%, #0a0912 100%);
+    }
+    .slide::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+      background-image:
+        radial-gradient(1.5px 1.5px at 12% 18%, rgba(255,255,255,.55), transparent),
+        radial-gradient(1.2px 1.2px at 78% 12%, rgba(232,209,140,.8), transparent),
+        radial-gradient(1.4px 1.4px at 88% 32%, rgba(255,255,255,.35), transparent),
+        radial-gradient(1px 1px at 22% 72%, rgba(255,255,255,.4), transparent),
+        radial-gradient(1.6px 1.6px at 70% 78%, rgba(232,209,140,.45), transparent),
+        radial-gradient(1px 1px at 40% 28%, rgba(255,255,255,.3), transparent),
+        radial-gradient(1.2px 1.2px at 8% 46%, rgba(255,255,255,.28), transparent);
+    }
+    .inner { position: relative; z-index: 1; display: flex; flex-direction: column; height: 100%; }
+    .kicker {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: 0.28em;
+      text-transform: uppercase;
+      color: #e8d18c;
+    }
+    .rule { width: 64px; height: 2px; background: #e8d18c; margin: 32px 0 0; border: 0; }
+    h1 {
+      font-size: 84px;
+      line-height: 0.98;
+      font-weight: 800;
+      letter-spacing: -0.035em;
+      margin-top: 28px;
+    }
+    h1.sm { font-size: 64px; line-height: 1.05; }
+    .grow { flex: 1; }
+    p {
+      font-size: 40px;
+      line-height: 1.32;
+      font-weight: 500;
+      color: #f3eee6;
+    }
+    p + p { margin-top: 28px; }
+    .soft { color: #d9d0e6; font-weight: 500; }
+    .gold { color: #e8d18c; }
+    .bigq {
+      font-size: 46px;
+      line-height: 1.28;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    ul { list-style: none; margin-top: 8px; }
+    li {
+      font-size: 36px;
+      line-height: 1.28;
+      font-weight: 600;
+      padding: 16px 0 16px 0;
+      border-top: 1px solid rgba(232, 209, 140, 0.22);
+    }
+    li:last-child { border-bottom: 1px solid rgba(232, 209, 140, 0.22); }
+    .foot {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-top: 36px;
+      font-size: 20px;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: rgba(232, 209, 140, 0.72);
+      font-weight: 700;
+    }
+    .bot {
+      width: 340px;
+      height: 340px;
+      object-fit: contain;
+      mix-blend-mode: screen;
+      align-self: center;
+      margin-top: 12px;
+    }
+    .product { padding-bottom: 64px; }
+    .product .kicker { margin-bottom: 8px; }
+    .product h1.sm { font-size: 52px; margin-top: 8px; }
+    .product .leadline {
+      font-size: 28px;
+      line-height: 1.3;
+      font-weight: 600;
+      color: #efeaf8;
+      margin-top: 8px;
+    }
+    .stage {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      margin-top: 18px;
+    }
+    .phone {
+      width: 700px;
+      height: 900px;
+      border-radius: 48px;
+      border: 3px solid rgba(232, 209, 140, 0.5);
+      background: linear-gradient(180deg, #32275c 0%, #161024 34%, #0a0912 100%);
+      box-shadow: 0 28px 70px rgba(0, 0, 0, 0.45);
+      overflow: hidden;
+      display: flex;
+      flex-direction: column;
+      position: relative;
+      z-index: 1;
+    }
+    .island {
+      width: 118px;
+      height: 18px;
+      margin: 10px auto 0;
+      border-radius: 0 0 14px 14px;
+      background: #07060d;
+    }
+    .ph-top {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 12px 18px 14px;
+      font-size: 26px;
+      font-weight: 700;
+    }
+    .ph-top img {
+      width: 42px;
+      height: 42px;
+      object-fit: contain;
+      mix-blend-mode: screen;
+    }
+    .screen { flex: 1; padding: 0 18px 18px; display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+    .card {
+      border-radius: 22px;
+      border: 1px solid rgba(232, 209, 140, 0.28);
+      background: rgba(255, 255, 255, 0.04);
+      padding: 16px 18px;
+    }
+    .card .lbl {
+      font-size: 18px;
+      letter-spacing: 0.14em;
+      text-transform: uppercase;
+      color: #e8d18c;
+      font-weight: 700;
+    }
+    .card p, .field, .bubble, .pack, .step {
+      font-size: 26px;
+      line-height: 1.3;
+      font-weight: 600;
+    }
+    .field {
+      margin-top: 10px;
+      padding: 14px 16px;
+      border-radius: 16px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      background: rgba(10, 9, 18, 0.45);
+      color: #c9c0d8;
+      font-weight: 500;
+    }
+    .field b { color: #f7f3ec; font-weight: 700; }
+    .goldbtn {
+      margin-top: auto;
+      text-align: center;
+      padding: 16px;
+      border-radius: 18px;
+      font-size: 26px;
+      font-weight: 800;
+      color: #1a1508;
+      background: linear-gradient(90deg, #c9a227, #e8d18c 48%, #f4e4a8);
+    }
+    .bubble {
+      max-width: 92%;
+      padding: 14px 16px;
+      border-radius: 20px;
+    }
+    .bubble.me {
+      align-self: flex-end;
+      background: rgba(201, 162, 39, 0.16);
+      border: 1px solid rgba(201, 162, 39, 0.32);
+      border-top-right-radius: 6px;
+    }
+    .bubble.bot {
+      align-self: flex-start;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      border-top-left-radius: 6px;
+      font-weight: 500;
+    }
+    .rowbot { display: flex; gap: 10px; align-items: flex-start; flex: 0 0 auto; }
+    .rowbot img { width: 44px; height: 44px; min-width: 44px; min-height: 0; max-width: 44px; max-height: 44px; object-fit: contain; mix-blend-mode: screen; flex: none; }
+    .bubble { flex: 0 0 auto; }
+    .pack {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 14px 16px;
+      border-radius: 18px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+    }
+    .pack.on {
+      border-color: rgba(232, 209, 140, 0.7);
+      background: rgba(232, 209, 140, 0.1);
+    }
+    .pack small { display: block; font-size: 18px; color: #c9c0d8; font-weight: 500; }
+    .pack b { color: #e8d18c; font-size: 28px; }
+    .mascot {
+      position: absolute;
+      width: 250px;
+      height: 250px;
+      right: 28px;
+      bottom: 78px;
+      object-fit: contain;
+      mix-blend-mode: screen;
+      z-index: 2;
+      filter: drop-shadow(0 12px 24px rgba(0, 0, 0, 0.45));
+    }
+    .pill {
+      align-self: center;
+      font-size: 20px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+      color: #e8d18c;
+      border: 1px solid rgba(232, 209, 140, 0.4);
+      border-radius: 999px;
+      padding: 8px 14px;
+    }
+    .ask {
+      font-size: 40px;
+      line-height: 1.25;
+      font-weight: 700;
+      padding: 18px 0;
+      border-top: 1px solid rgba(232, 209, 140, 0.22);
+    }
+    .ask:last-of-type { border-bottom: 1px solid rgba(232, 209, 140, 0.22); }
+    .price {
+      font-size: 72px;
+      line-height: 1;
+      font-weight: 800;
+      letter-spacing: -0.04em;
+      color: #e8d18c;
+      margin: 18px 0 28px;
+    }
+    .note {
+      font-size: 36px;
+      line-height: 1.35;
+      font-weight: 600;
+    }
+  </style>
+  <script>
+    document.documentElement.dataset.n = new URLSearchParams(location.search).get("n") || "1";
+  </script>
+</head>
+<body>
+  <section class="slide" id="s1">
+    <div class="inner">
+      <div class="kicker">01</div>
+      <h1>Мир<br>меняется</h1>
+      <hr class="rule" />
+      <div class="grow"></div>
+      <p>И женщина всё больше легализует свои права.</p>
+      <p class="soft" style="margin-top: 36px;">Сегодня я легализую одно своё право, которого стеснялась. И, честно говоря, стесняюсь до сих пор, пока делаю этот пост.</p>
+      <div class="foot"><span>Астробот</span><span>01 / 13</span></div>
+    </div>
+  </section>
+
+  <section class="slide" id="s2">
+    <div class="inner">
+      <div class="kicker">02</div>
+      <div class="grow"></div>
+      <p class="bigq">Я два года делала продукт, который стремалась выпустить.</p>
+      <hr class="rule" />
+      <p>Потому что, по мнению социума, это «женская глупость».</p>
+      <p class="gold">Да и вообще — я же психолог!!!</p>
+      <div class="foot"><span>Астробот</span><span>02 / 13</span></div>
+    </div>
+  </section>
+
+  <section class="slide" id="s3">
+    <div class="inner">
+      <div class="kicker">03</div>
+      <h1 class="sm">А ничего тот факт, что женщины тысячелетиями именно на сакральных знаниях</h1>
+      <div class="grow"></div>
+      <ul>
+        <li>помогали появляться на свет новым людям</li>
+        <li>лечили</li>
+        <li>выращивали целые сады</li>
+        <li>замечали приметы</li>
+        <li>формировали знания, помогающие разбираться в тонких и неизмеряемых процессах, на которых стоит весь мир</li>
+      </ul>
+      <div class="foot"><span>Астробот</span><span>03 / 13</span></div>
+    </div>
+  </section>
+
+  <section class="slide" id="s4">
+    <div class="inner">
+      <div class="kicker">04</div>
+      <p class="bigq">Женщина стремится познать разные стороны мира не потому, что она «глупенькая».</p>
+      <hr class="rule" />
+      <p>А потому, что именно нам нужно беречь жизнь, воспроизводить и созидать.</p>
+      <p class="gold">Мы не можем позволить себе смотреть на мир однобоко. Нам нужно знать больше. Нам нужно знать наперёд.</p>
+      <div class="grow"></div>
+      <div class="foot"><span>Астробот</span><span>04 / 13</span></div>
+    </div>
+  </section>
+
+  <section class="slide" id="s5">
+    <div class="inner">
+      <div class="kicker">Камингаут</div>
+      <h1>Я интересуюсь астрологией</h1>
+      <p class="gold" style="margin-top: 18px; font-size: 36px; font-weight: 700;">Любительски.</p>
+      <div class="grow"></div>
+      <p class="bigq">Я ничего не могу поделать с тем, что уже года три сверяюсь с астрологией, и она, сука, попадает в десяточку!</p>
+      <div class="foot"><span>Астробот</span><span>05 / 13</span></div>
+    </div>
+  </section>
+
+  <section class="slide" id="s6">
+    <div class="inner">
+      <div class="kicker">06</div>
+      <p class="bigq">Я человек с развитым критическим мышлением. Просто так на веру брать не буду.</p>
+      <hr class="rule" />
+      <p>К астрологу за каждым вопросом бегать неудобно, да и расценки там бывают...</p>
+      <p>Я пошла в GPT со своей натальной картой, но быстро наигралась с ним: где-то он попадал, но слишком много где пиздел.</p>
+      <div class="grow"></div>
+      <div class="foot"><span>Астробот</span><span>06 / 13</span></div>
+    </div>
+  </section>
+
+  <section class="slide" id="s7">
+    <div class="inner">
+      <div class="kicker">07</div>
+      <p class="bigq">Я умею кодить. И я взяла и создала сервис по астрологии для себя.</p>
+      <hr class="rule" />
+      <p class="gold">Я хотела, чтобы астрология мне не пиздела. И я этого добилась.</p>
+      <div class="grow"></div>
+      <p>Уже два года пользуюсь им сама. Дала подруге, потому что проболталась, — и начался такой сарафан!!!</p>
+      <div class="foot"><span>Астробот</span><span>07 / 13</span></div>
+    </div>
+  </section>
+
+  <section class="slide" id="s8">
+    <div class="inner">
+      <div class="kicker">08</div>
+      <p>Когда девчонки понабежали по сарафану, я ещё где-то год думала, что можно и в рекламу податься.</p>
+      <p class="gold" style="font-size: 64px; font-weight: 800; letter-spacing: -0.03em;">Но стремно.</p>
+      <div class="grow"></div>
+      <p>Я же психолог, помните? Я не астролог. Я просто этим интересуюсь. И то втихушку.</p>
+      <div class="foot"><span>Астробот</span><span>08 / 13</span></div>
+    </div>
+  </section>
+
+  <section class="slide" id="s9">
+    <div class="inner">
+      <div class="kicker">09</div>
+      <h1 class="sm">Но сейчас мне стало стыдно стесняться.</h1>
+      <hr class="rule" />
+      <p>Кого? Мальчишек, которые надо мной посмеются?</p>
+      <div class="grow"></div>
+      <p class="bigq gold">Ну и пусть смеются!</p>
+      <div class="foot"><span>Астробот</span><span>09 / 13</span></div>
+    </div>
+  </section>
+
+  <section class="slide product" id="s10">
+    <div class="inner">
+      <div class="kicker">Вот он</div>
+      <h1 class="sm">Мой Астроботик</h1>
+      <p class="leadline">В кармане. Уже два года. Движки настоящие, не болтовня.</p>
+      <div class="stage">
+        <div class="phone">
+          <div class="island"></div>
+          <div class="ph-top"><img src="/artifacts/astrobot/public/images/welcome-astrobot.png" alt="" /> AstroBot</div>
+          <div class="screen">
+            <div class="card">
+              <div class="lbl">Прогноз на сегодня</div>
+              <p style="margin-top: 8px; font-weight: 500;">Висит каждый день. Бесплатно, без пакета.</p>
+            </div>
+            <img src="/artifacts/astrobot/public/images/welcome-astrobot.png" alt="" style="width: 180px; height: 180px; object-fit: contain; mix-blend-mode: screen; align-self: center;" />
+            <p style="text-align: center; font-size: 28px; font-weight: 700;">У тебя 5 бесплатных запросов</p>
+            <p style="text-align: center; font-size: 24px; font-weight: 500; color: #d9d0e6;">Спрашивай про работу, деньги, отношения или ребёнка. Я посмотрю по твоей карте.</p>
+            <div class="field">Напиши вопрос…</div>
+          </div>
+        </div>
+        <img class="mascot" src="/artifacts/astrobot/public/images/welcome-astrobot.png" alt="" />
+      </div>
+      <div class="foot"><span>Астробот</span><span>10 / 13</span></div>
+    </div>
+  </section>
+
+  <section class="slide product" id="s11">
+    <div class="inner">
+      <div class="kicker">11</div>
+      <p class="leadline">Опросник, ярлык на рабочий стол — и можно спрашивать каждый день.</p>
+      <div class="stage" style="gap: 22px; align-items: stretch;">
+        <div class="phone" style="width: 430px; height: 860px;">
+          <div class="island"></div>
+          <div class="ph-top" style="font-size: 22px;"><img src="/artifacts/astrobot/public/images/welcome-astrobot.png" alt="" /> Знакомство</div>
+          <div class="screen">
+            <div class="card">
+              <div class="lbl">Опросник</div>
+              <p style="margin-top: 8px; font-size: 24px;">Когда вы родились? Так считается натальная карта.</p>
+            </div>
+            <div class="field"><b>Дата рождения</b></div>
+            <div class="field"><b>Время рождения</b></div>
+            <div class="field"><b>Город</b></div>
+            <div class="card">
+              <div class="lbl">На рабочий стол</div>
+              <p style="margin-top: 8px; font-size: 22px; font-weight: 600;">Поделиться → На экран «Домой». Ярлык остаётся в телефоне.</p>
+            </div>
+            <div class="goldbtn">Продолжить</div>
+          </div>
+        </div>
+        <div class="phone" style="width: 430px; height: 860px;">
+          <div class="island"></div>
+          <div class="ph-top" style="font-size: 22px;"><img src="/artifacts/astrobot/public/images/welcome-astrobot.png" alt="" /> Чат</div>
+          <div class="screen" style="gap: 8px;">
+            <div class="bubble me" style="font-size: 22px; padding: 12px 14px;">Чё по карьере?</div>
+            <div class="rowbot">
+              <img src="/artifacts/astrobot/public/images/welcome-astrobot.png" alt="" />
+              <div class="bubble bot" style="font-size: 20px; padding: 12px 14px;">Смотрю дом работы и транзиты на эту неделю.</div>
+            </div>
+            <div class="bubble me" style="font-size: 22px; padding: 12px 14px;">Что ждать сегодня на работе?</div>
+            <div class="bubble me" style="font-size: 22px; padding: 12px 14px;">Любит ли он вас?</div>
+            <div class="bubble me" style="font-size: 22px; padding: 12px 14px;">Что сейчас у ребёнка по транзитам?</div>
+            <div class="bubble me" style="font-size: 22px; padding: 12px 14px;">Что у меня по деньгам?</div>
+          </div>
+        </div>
+      </div>
+      <div class="foot"><span>Астробот</span><span>11 / 13</span></div>
+    </div>
+  </section>
+
+  <section class="slide product" id="s12">
+    <div class="inner">
+      <div class="kicker">12</div>
+      <p class="leadline">Вопрос от 17 до 30 ₽. Прогноз на сегодня и первые пять запросов — бесплатно.</p>
+      <div class="stage">
+        <div class="phone">
+          <div class="island"></div>
+          <div class="ph-top"><img src="/artifacts/astrobot/public/images/welcome-astrobot.png" alt="" /> Пакеты</div>
+          <div class="screen">
+            <div class="card">
+              <div class="lbl">Прогноз на сегодня · бесплатно</div>
+              <p style="margin-top: 8px; font-weight: 500;">Висит в чате каждый день, пакет для него не нужен.</p>
+            </div>
+            <div class="pill">5 запросов, чтобы распробовать</div>
+            <div class="pack on"><span>Старт<small>10 запросов</small></span><b>349 ₽</b></div>
+            <div class="pack"><span>Стандарт<small>30 запросов</small></span><b>799 ₽</b></div>
+            <div class="pack"><span>Про<small>50 запросов</small></span><b>1 149 ₽</b></div>
+            <div class="pack"><span>Макс<small>100 запросов</small></span><b>1 799 ₽</b></div>
+            <div style="height: 92px; flex: none;"></div>
+          </div>
+        </div>
+        <img class="mascot" src="/artifacts/astrobot/public/images/welcome-astrobot.png" alt="" style="width: 190px; height: 190px; bottom: 18px;" />
+      </div>
+      <div class="foot"><span>Астробот</span><span>12 / 13</span></div>
+    </div>
+  </section>
+
+  <section class="slide product" id="s13">
+    <div class="inner">
+      <div class="kicker">Важнейшее</div>
+      <p class="leadline">История и память остаются. Со временем он ваш подельник.</p>
+      <div class="stage">
+        <div class="phone">
+          <div class="island"></div>
+          <div class="ph-top"><img src="/artifacts/astrobot/public/images/welcome-astrobot.png" alt="" /> Память</div>
+          <div class="screen">
+            <div class="card">
+              <div class="lbl">Сохранённые разговоры</div>
+              <p style="margin-top: 8px; font-size: 24px;">Карьера · Он · Ребёнок · Деньги</p>
+            </div>
+            <div class="bubble me">Когда у меня было увольнение?</div>
+            <div class="rowbot">
+              <img src="/artifacts/astrobot/public/images/welcome-astrobot.png" alt="" />
+              <div class="bubble bot">Конец мая, начало июня. Ты уже спрашивала — я это помню.</div>
+            </div>
+            <div class="bubble me">А квартира?</div>
+            <div class="rowbot">
+              <img src="/artifacts/astrobot/public/images/welcome-astrobot.png" alt="" />
+              <div class="bubble bot">С 26 июля по 3 августа. Если сейчас непруха — скажу, какие пути ещё открыты.</div>
+            </div>
+            <div style="height: 70px; flex: none;"></div>
+          </div>
+        </div>
+        <img class="mascot" src="/artifacts/astrobot/public/images/welcome-astrobot.png" alt="" style="width: 190px; height: 190px; bottom: 8px;" />
+      </div>
+      <div class="foot"><span>Астробот</span><span>13 / 13</span></div>
+    </div>
+  </section>
+</body>
+</html>

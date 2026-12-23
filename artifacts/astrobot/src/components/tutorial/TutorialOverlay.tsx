@@ -2,6 +2,7 @@ import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useTutorial, TUTORIAL_TOTAL_STEPS } from '@/context/TutorialContext';
+import { subscribePwaHelpOpen } from '@/lib/pwa-hints';
 
 interface SpotRect {
   top: number;
@@ -182,6 +183,8 @@ export function TutorialOverlay() {
   const { step, isActive, next, skip } = useTutorial();
   const [spotRect, setSpotRect] = useState<SpotRect | null>(null);
   const [tooltipPos, setTooltipPos] = useState<{ top: number; left: number; width: number } | null>(null);
+  const [targetMissing, setTargetMissing] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const retryRef = useRef(0);
 
@@ -220,6 +223,7 @@ export function TutorialOverlay() {
       return;
     }
     retryRef.current = 0;
+    setTargetMissing(false);
     if (timerRef.current) clearTimeout(timerRef.current);
 
     const cfg = STEPS[step - 1];
@@ -245,11 +249,17 @@ export function TutorialOverlay() {
     const cfg = STEPS[step - 1];
     if (!cfg || cfg.layout !== 'spotlight' || spotRect !== null) return;
     if (!cfg.targetId) return;
-    if (retryRef.current >= 8) return;
+    if (targetMissing) return;
+    if (retryRef.current >= 8) {
+      setTargetMissing(true);
+      return;
+    }
     retryRef.current += 1;
     const t = setTimeout(() => measure(step), 200);
     return () => clearTimeout(t);
-  }, [step, isActive, spotRect, measure]);
+  }, [step, isActive, spotRect, measure, targetMissing]);
+
+  useEffect(() => subscribePwaHelpOpen(setHelpOpen), []);
 
   useEffect(() => {
     if (!isActive) return;
@@ -274,14 +284,14 @@ export function TutorialOverlay() {
 
   const content = (
     <AnimatePresence>
-      {isActive && cfg && (
+      {isActive && cfg && !helpOpen && (
         <motion.div
           key="tutorial"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.25 }}
-          className="fixed inset-0 z-[500]"
+          className="fixed inset-0 z-[500] pointer-events-auto"
           style={{ isolation: 'isolate' }}
         >
           {isCentered && (
@@ -294,7 +304,17 @@ export function TutorialOverlay() {
             />
           )}
 
-          {isSpotlight && (
+          {isSpotlight && targetMissing && (
+            <CenteredStepCard
+              cfg={cfg}
+              step={step}
+              isLast={isLast}
+              onNext={next}
+              onSkip={skip}
+            />
+          )}
+
+          {isSpotlight && !targetMissing && (
             <>
               {spotRect ? (
                 <>

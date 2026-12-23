@@ -31,7 +31,7 @@ export default function ContactAnalysisModeScreen({ extended, onChange }: Props)
               <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
                 Больше аспектов, больше деталей и длиннее ответ
               </p>
-              <p className="mt-2 text-xs text-[#d4a93a]/85">2 запроса за сообщение</p>
+              <p className="mt-2 text-xs text-[#d4a93a]/85">2 запроса за сообщение, от 1200 символов — 3</p>
             </>
           ) : (
             <>
@@ -39,7 +39,7 @@ export default function ContactAnalysisModeScreen({ extended, onChange }: Props)
               <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
                 Быстрый ответ по ключевым аспектам карты
               </p>
-              <p className="mt-2 text-xs text-[#d4a93a]/85">1 запрос за сообщение</p>
+              <p className="mt-2 text-xs text-[#d4a93a]/85">1 запрос за сообщение, от 1200 символов — 2</p>
             </>
           )}
         </div>

@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { X, Loader2, MapPin, Trash2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { getAuthHeaders } from '@/lib/session';
+import { catalogCityLabel, searchCityCatalog } from '@/lib/city-catalog';
 
 interface AddContactModalProps {
   open: boolean;
@@ -108,12 +109,24 @@ export default function AddContactModal({
           }))
           .filter((x) => Number.isFinite(x.lat) && Number.isFinite(x.lng))
           .slice(0, 5);
-        setPlaceSuggestions(options);
-        setShowSuggestions(options.length > 0);
+        const fallback = options.length > 0
+          ? options
+          : searchCityCatalog(query).map((city) => ({
+              label: catalogCityLabel(city),
+              lat: city.lat,
+              lng: city.lng,
+            }));
+        setPlaceSuggestions(fallback);
+        setShowSuggestions(fallback.length > 0);
       } catch {
         if (!controller.signal.aborted) {
-          setPlaceSuggestions([]);
-          setShowSuggestions(false);
+          const fallback = searchCityCatalog(query).map((city) => ({
+            label: catalogCityLabel(city),
+            lat: city.lat,
+            lng: city.lng,
+          }));
+          setPlaceSuggestions(fallback);
+          setShowSuggestions(fallback.length > 0);
         }
       } finally {
         if (!controller.signal.aborted) setGeocoding(false);
@@ -135,8 +148,13 @@ export default function AddContactModal({
       );
       const d = await r.json();
       if (d[0]) setCoords({ lat: parseFloat(d[0].lat), lng: parseFloat(d[0].lon) });
+      else {
+        const fallback = searchCityCatalog(place)[0];
+        if (fallback) setCoords({ lat: fallback.lat, lng: fallback.lng });
+      }
     } catch {
-      /* ignore */
+      const fallback = searchCityCatalog(place)[0];
+      if (fallback) setCoords({ lat: fallback.lat, lng: fallback.lng });
     }
     setGeocoding(false);
   };

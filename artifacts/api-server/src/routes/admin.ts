@@ -3,13 +3,15 @@ import { Router, type IRouter } from "express";
 import { and, eq, sql } from "drizzle-orm";
 import { db, pool, paymentsTable, usersTable, conversations, messages } from "@workspace/db";
 import { hasRedis, pingRedis } from "../lib/ai-rate-limit.js";
-import { FREE_REQUESTS_LIMIT, isUnlimitedEmail } from "../lib/billing-policy.js";
+import { audienceReportQuery, financeReport, type AudienceRow } from "../lib/admin-audience.js";
+import { getQuotaSummary } from "../lib/billing-policy.js";
 import { getYookassaPayment, createYookassaRefund, YooKassaError } from "../lib/yookassa.js";
 import { syncYooKassaPaymentFromProvider } from "../lib/billing-credits.js";
 import { createLogicalBackupPayload, gzipLogicalBackup } from "../lib/logical-backup.js";
 import { settlePayment, settlePaymentByInternalId } from "../lib/settle-payment.js";
 import { safeBuildSystemPrompt } from "./openai/conversations.js";
 import { logger } from "../lib/logger.js";
+import { readProductEconomics, utcDay } from "../lib/product-economics.js";
 
 const router: IRouter = Router();
 
@@ -194,31 +196,33 @@ router.get("/status", async (req, res) => {
   res.json({ ok: true, overall, checks });
 });
 
+router.get("/economics", async (req, res) => {
+  if (!(await requireAdmin(req, res))) return;
+  const from = utcDay(req.query.from);
+  const through = utcDay(req.query.through);
+  if (!from || !through || from > through || through.getTime() > Date.now()) {
+    res.status(400).json({ error: "Укажите корректный период не позднее сегодняшнего дня." });
+    return;
+  }
+  res.set("Cache-Control", "no-store");
+  res.json(await readProductEconomics(from, through, parseAdminEmails()));
+});
+
 router.get("/finance", async (req, res) => {
   if (!(await requireAdmin(req, res))) return;
 
   const fromRaw = typeof req.query.from === "string" ? req.query.from.trim() : "";
   const toRaw = typeof req.query.to === "string" ? req.query.to.trim() : "";
+  const from = fromRaw ? new Date(fromRaw) : null;
+  const to = toRaw ? new Date(toRaw) : null;
+  if ((from && !Number.isFinite(from.getTime())) || (to && !Number.isFinite(to.getTime())) || (from && to && from > to)) {
+    res.status(400).json({ error: "Некорректный период" });
+    return;
+  }
 
-  const conditions: ReturnType<typeof eq>[] = [eq(paymentsTable.status, "succeeded")];
-  if (fromRaw) conditions.push(sql`${paymentsTable.createdAt} >= ${new Date(fromRaw)}` as unknown as ReturnType<typeof eq>);
-  if (toRaw) conditions.push(sql`${paymentsTable.createdAt} <= ${new Date(toRaw)}` as unknown as ReturnType<typeof eq>);
-
-  const [row] = await db
-    .select({
-      revenue: sql<string>`coalesce(sum(case when ${paymentsTable.refundedAt} is null then cast(${paymentsTable.amountRub} as numeric) else 0 end), 0)`,
-      refunded: sql<string>`coalesce(sum(case when ${paymentsTable.refundedAt} is not null then cast(${paymentsTable.amountRub} as numeric) else 0 end), 0)`,
-      paymentsCount: sql<number>`cast(count(*) as int)`,
-    })
-    .from(paymentsTable)
-    .where(and(...conditions));
-
-  res.json({
-    ok: true,
-    revenue: parseFloat(row.revenue),
-    refunded: parseFloat(row.refunded),
-    paymentsCount: row.paymentsCount,
-  });
+  const { rows } = await db.execute<AudienceRow>(audienceReportQuery(parseAdminEmails(), from, to));
+  res.set("Cache-Control", "no-store");
+  res.json({ ok: true, ...financeReport(rows) });
 });
 
 function startOfMoscowDay(now = new Date()): Date {
@@ -229,6 +233,87 @@ function startOfMoscowDay(now = new Date()): Date {
     day: "2-digit",
   }).format(now);
   return new Date(`${day}T00:00:00+03:00`);
+}
+
+type ActivationFunnel = {
+  periodDays: number | null;
+  newProfiles: number;
+  withConsent: number;
+  onboardingDone: number;
+  firstQuestion: number;
+  savedAnswer: number;
+};
+
+function asCount(value: unknown): number {
+  const n = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function firstExecuteRow(result: unknown): Record<string, unknown> {
+  if (result && typeof result === "object" && "rows" in result) {
+    const rows = (result as { rows?: unknown }).rows;
+    if (Array.isArray(rows) && rows[0] && typeof rows[0] === "object") {
+      return rows[0] as Record<string, unknown>;
+    }
+  }
+  if (Array.isArray(result) && result[0] && typeof result[0] === "object") {
+    return result[0] as Record<string, unknown>;
+  }
+  return {};
+}
+
+async function loadActivationFunnel(since: Date | null, periodDays: number | null): Promise<ActivationFunnel> {
+  const adminEmails = parseAdminEmails();
+  const adminFilter = adminEmails.length > 0
+    ? sql`AND (u.email IS NULL OR lower(u.email) NOT IN (${sql.join(adminEmails.map((e) => sql`${e}`), sql`, `)}))`
+    : sql``;
+  const sinceFilter = since ? sql`AND u.created_at >= ${since}` : sql``;
+
+  const result = await db.execute(sql`
+    WITH cohort AS (
+      SELECT u.id, u.session_id, u.consent_accepted_at, u.onboarding_done
+      FROM users u
+      WHERE u.is_test = false
+        AND (u.source IS NULL OR u.source <> 'tetia')
+        ${adminFilter}
+        ${sinceFilter}
+    )
+    SELECT
+      cast(count(*) as int) AS new_profiles,
+      cast(count(*) FILTER (WHERE consent_accepted_at IS NOT NULL) as int) AS with_consent,
+      cast(count(*) FILTER (WHERE onboarding_done = true) as int) AS onboarding_done,
+      cast(count(*) FILTER (
+        WHERE EXISTS (
+          SELECT 1
+          FROM conversations c
+          JOIN messages m ON m.conversation_id = c.id
+          WHERE c.session_id = cohort.session_id
+            AND m.role = 'user'
+        )
+      ) as int) AS first_question,
+      cast(count(*) FILTER (
+        WHERE EXISTS (
+          SELECT 1
+          FROM conversations c
+          JOIN messages um ON um.conversation_id = c.id AND um.role = 'user'
+          JOIN messages am ON am.conversation_id = c.id
+            AND am.role = 'assistant'
+            AND (am.created_at > um.created_at OR (am.created_at = um.created_at AND am.id > um.id))
+          WHERE c.session_id = cohort.session_id
+        )
+      ) as int) AS saved_answer
+    FROM cohort
+  `);
+
+  const row = firstExecuteRow(result);
+  return {
+    periodDays,
+    newProfiles: asCount(row.new_profiles),
+    withConsent: asCount(row.with_consent),
+    onboardingDone: asCount(row.onboarding_done),
+    firstQuestion: asCount(row.first_question),
+    savedAnswer: asCount(row.saved_answer),
+  };
 }
 
 router.get("/metrics", async (req, res) => {
@@ -336,6 +421,10 @@ router.get("/metrics", async (req, res) => {
 
   const dauShare = registered > 0 ? dau / registered : 0;
   const wauShare = registered > 0 ? wau / registered : 0;
+  const [activationFunnel7d, activationFunnelAll] = await Promise.all([
+    loadActivationFunnel(sevenDaysAgo, 7),
+    loadActivationFunnel(null, null),
+  ]);
 
   const realToday = and(
     sql`${usersTable.isTest} = false`,
@@ -404,6 +493,8 @@ router.get("/metrics", async (req, res) => {
     todayChatted,
     todayPaid: paidRow?.todayPaid ?? 0,
     todayRevenue: parseFloat(paidRow?.todayRevenue ?? "0"),
+    activationFunnel7d,
+    activationFunnelAll,
   });
 });
 
@@ -442,8 +533,6 @@ router.get("/users", async (req, res) => {
 
   const used = Math.max(0, user.requestsUsed ?? 0);
   const balance = Math.max(0, user.requestsBalance ?? 0);
-  const freeRemaining = Math.max(0, FREE_REQUESTS_LIMIT - used);
-  const unlimited = isUnlimitedEmail(user.email);
 
   res.json({
     ok: true,
@@ -453,9 +542,7 @@ router.get("/users", async (req, res) => {
       sessionId: user.sessionId,
       requestsUsed: used,
       requestsBalance: balance,
-      freeRemaining,
-      isUnlimited: unlimited,
-      remaining: unlimited ? Number.MAX_SAFE_INTEGER : freeRemaining + balance,
+      ...getQuotaSummary(user),
       updatedAt: user.updatedAt,
     },
     payments,

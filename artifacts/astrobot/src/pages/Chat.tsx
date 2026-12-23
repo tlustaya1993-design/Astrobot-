@@ -1,16 +1,21 @@
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { useRoute, useLocation } from 'wouter';
-import { Send, Sparkles, ChevronLeft, Copy, RotateCcw, MessageSquare, User } from 'lucide-react';
+import { Send, Sparkles, ChevronLeft, Copy, RotateCcw, MessageSquare, User, BookOpen } from 'lucide-react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { useQueryClient } from '@tanstack/react-query';
 import { useTutorial, isTutorialDone, FRESH_ONBOARDING_KEY } from '@/context/TutorialContext';
 import { AppLayout } from '@/components/layout/AppLayout';
 import {
+  useGetMe,
   useGetOpenaiConversation,
+  useListOpenaiConversations,
   getGetOpenaiConversationQueryKey,
   getListOpenaiConversationsQueryKey,
+  getGetMeQueryKey,
 } from '@workspace/api-client-react';
 import { getAuthHeaders, getSessionId } from '@/lib/session';
+import { isSkipIntroSession, markSkipIntroPopups } from '@/lib/pwa-hints';
+import { readTetiaEntry } from '@/lib/tetia-entry';
 import { useChatStream } from '@/hooks/use-chat-stream';
 import AstroMarkdown from '@/components/chat/AstroMarkdown';
 import PeoplePanel from '@/components/chat/PeoplePanel';
@@ -27,17 +32,46 @@ import { ChatOnboardingOverlay, type ChatOnboardingPhase } from '@/components/ch
 import HistoryDrawer from '@/components/chat/HistoryDrawer';
 import AuthModal from '@/components/AuthModal';
 import DailyForecastCard from '@/components/chat/DailyForecastCard';
+import { LiveFeed } from '@/components/feed/PersonalFeed';
+import { weekReviewKey } from '@/lib/personal-feed';
 import PaywallSheet from '@/components/billing/PaywallSheet';
 import ProfileSheet from '@/components/profile/ProfileSheet';
 import PwaInstallBanner from '@/components/pwa/PwaInstallBanner';
 import { useAuth } from '@/context/AuthContext';
 import { toast } from '@/hooks/use-toast';
 import { ConsentCheckboxText, hasStoredConsent, recordConsent } from '@/components/legal/ConsentCheckbox';
+import { Dialog, DialogClose, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { getToken } from '@/lib/session';
 import {
   getContactExtendedMode as loadContactExtendedMode,
   setContactExtendedMode as saveContactExtendedMode,
 } from '@/lib/contactAnalysisMode';
+import { consumeOnboardingIntentPrompt, peekOnboardingIntentPrompt } from '@/lib/onboarding-intent';
+import {
+  formatRequestCount,
+  getAvailableRequests,
+  getRequestCost,
+  LONG_QUESTION_CHARS,
+} from '@/lib/request-cost';
+import {
+  clearPaymentDraft,
+  readPaymentDraft,
+  writePaymentDraft,
+} from '@/lib/payment-draft';
+import {
+  clearSavedSituation,
+  consumeSavedSituationOpen,
+  dismissSavedSituationOffer,
+  formatSavedSituationDate,
+  isSavedSituationDue,
+  isSavedSituationOfferDismissed,
+  markSavedSituationOpen,
+  readSavedSituation,
+  savedSituationFollowUpPrompt,
+  writeSavedSituation,
+  type SavedSituation,
+  type SavedSituationDelayDays,
+} from '@/lib/saved-situation';
 
 const POST_PAYMENT_REGISTER_NUDGE_KEY = 'astrobot_post_payment_register_nudge';
 const CHAT_ONBOARDING_STORAGE_KEY = 'astrobot_chat_onboarding_v1';
@@ -92,9 +126,56 @@ function pronounsByGender(gender: Gender): {
 }
 
 const SELF_EMPTY_HEADING = 'Привет, я твой АстроБот!';
+const CHAT_STARTERS = [
+  'О чём спросим звёзды?',
+  'Астро помощь готова к работе',
+  'Посмотрим небо?',
+  'Что хочется прояснить у транзитов?',
+  'Слушаю тебя. спрашиваю небо',
+  'Что обсудим?',
+  'Какой вопрос на душе?',
+  'Давай разберёмся.',
+];
 
-const SELF_EMPTY_WELCOME =
-  'У тебя есть 5 бесплатных запросов. Спрашивай про отношения, работу, деньги, ребёнка или любую ситуацию, которая сейчас занимает мысли — я посмотрю её через твою карту и помогу разобраться';
+// Keep the same rotation in memory if the browser blocks local storage.
+const welcomeMemory = new Map<string, string>();
+
+function nextChatStarter(owner: string, explicit: boolean) {
+  const key = `astrobot:welcome:${owner}`;
+  const today = new Date().toDateString();
+  let previous = welcomeMemory.get(key);
+  try { previous = localStorage.getItem(key) ?? previous; } catch { /* private browsing */ }
+  const [day, last] = previous?.split('|') ?? [];
+  const greet = !explicit && day !== today;
+  const index = greet ? -1 : ((Number(last ?? -1) + 1) % CHAT_STARTERS.length);
+  const value = `${today}|${index}`;
+  welcomeMemory.set(key, value);
+  try { localStorage.setItem(key, value); } catch { /* use memory */ }
+  return greet ? null : CHAT_STARTERS[index];
+}
+const SELF_EMPTY_WELCOME = 'Что тебя волнует сегодня? Давай разберёмся вместе.';
+
+type MeQuota = {
+  isUnlimited?: boolean | null;
+  remaining?: number | null;
+  freeRemaining?: number | null;
+  requestsBalance?: number | null;
+};
+
+function formatChatDay(value: string | Date | null | undefined): string {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' });
+}
+
+function formatChatTime(value: string | Date | null | undefined): string {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+}
+
 
 function selfPrompts(): QuickPrompt[] {
   return [
@@ -208,7 +289,7 @@ function alignScrollAfterUserSend(
 
 
 export default function Chat() {
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = useReducedMotion() ?? false;
   const webVibrateAvailable = useMemo(
     () => typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function',
     [],
@@ -216,11 +297,42 @@ export default function Chat() {
   const [match, params] = useRoute('/chat/:id?');
   const [, setLocation] = useLocation();
   const { isLoggedIn, openAuthModal, logout } = useAuth();
-  const { step: tutorialStep, isActive: tutorialActive, start: startTutorial } = useTutorial();
+  const { step: tutorialStep, isActive: tutorialActive } = useTutorial();
+  const [freshOnboarding] = useState(() => {
+    try { return sessionStorage.getItem(FRESH_ONBOARDING_KEY) === '1'; } catch { return false; }
+  });
+  const [starter, setStarter] = useState<string | null>(null);
+  const [newChatCount, setNewChatCount] = useState(0);
+  const startNewQuestion = () => setNewChatCount((count) => count + 1);
+  const [feedOpen, setFeedOpen] = useState(false);
+  const [topUpOpen, setTopUpOpen] = useState(false);
+  const owner = getSessionId();
+  const [savedSituation, setSavedSituation] = useState<SavedSituation | null>(() => readSavedSituation());
+  const sending = useRef(false);
+  useEffect(() => {
+    setSavedSituation(readSavedSituation());
+    setFeedOpen(false);
+  }, [owner]);
+  const [saveOfferDismissedKey, setSaveOfferDismissedKey] = useState<string | null>(null);
   const [showPostPaymentRegisterNudge, setShowPostPaymentRegisterNudge] = useState(false);
   const [postPaymentAppliedCredits, setPostPaymentAppliedCredits] = useState<number | null>(null);
+  const [postPaymentStatus, setPostPaymentStatus] = useState<'checking' | 'credited' | 'unconfirmed' | null>(null);
   const conversationId = match && params?.id ? parseInt(params.id, 10) : undefined;
   const queryClient = useQueryClient();
+  const { data: me } = useGetMe({
+    request: { headers: getAuthHeaders() },
+  });
+  const tetiaEntry = readTetiaEntry(me);
+  const skipIntroPopups = isSkipIntroSession(getSessionId()) || tetiaEntry.skipIntro;
+
+  const { data: conversations } = useListOpenaiConversations({
+    request: { headers: getAuthHeaders() },
+    query: { queryKey: getListOpenaiConversationsQueryKey(), enabled: Boolean(me?.onboardingDone) && !freshOnboarding },
+  });
+  const lastConversation = conversations?.find((item) =>
+    item.id && (!('hasQuestions' in item) || item.hasQuestions === true)
+  );
+  const profileName = me?.name?.trim() || '';
 
   const { data: conversation, isLoading } = useGetOpenaiConversation(
     conversationId || 0,
@@ -243,9 +355,20 @@ export default function Chat() {
     closePaywall,
     failureCount,
   } = useChatStream();
-  const [inputValue, setInputValue] = useState('');
+  const [inputValue, setInputValue] = useState(() => {
+    const draft = readPaymentDraft();
+    if (draft?.text && (!draft.conversationId || !conversationId || draft.conversationId === conversationId)) return draft.text;
+    return freshOnboarding ? peekOnboardingIntentPrompt() : '';
+  });
+  useEffect(() => {
+    if (!freshOnboarding) return;
+    consumeOnboardingIntentPrompt();
+  }, [freshOnboarding]);
   const [needsConsent, setNeedsConsent] = useState(() => !hasStoredConsent());
   const [acceptLegal, setAcceptLegal] = useState(false);
+  const [consentOpen, setConsentOpen] = useState(false);
+  const [savingConsent, setSavingConsent] = useState(false);
+  const [consentError, setConsentError] = useState(false);
   const [selectedContactId, setSelectedContactId] = useState<number | null>(null);
   /** Расширенный разбор по контакту: каждое сообщение = 2× запроса (см. сервер). */
   const [contactExtendedMode, setContactExtendedMode] = useState(false);
@@ -288,7 +411,7 @@ export default function Chat() {
     const el = inputRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    const next = Math.min(Math.max(el.scrollHeight, 52), 140);
+    const next = el.value ? Math.max(el.scrollHeight + 2, 52) : 52;
     el.style.height = `${next}px`;
   };
 
@@ -445,7 +568,13 @@ export default function Chat() {
   }, []);
 
   useEffect(() => {
+    if (tetiaEntry.skipIntro) markSkipIntroPopups(getSessionId());
+  }, [tetiaEntry.skipIntro]);
+
+  useEffect(() => {
+    if (skipIntroPopups) return;
     if (conversationId) return;
+    if (!freshOnboarding) return;
     if (contactsCount === null) return;
     try {
       if (localStorage.getItem(CHAT_ONBOARDING_STORAGE_KEY) === '1') return;
@@ -459,7 +588,7 @@ export default function Chat() {
 
     const t = window.setTimeout(() => setOnboardingPhase('step2'), 450);
     return () => window.clearTimeout(t);
-  }, [conversationId, contactsCount, isLoggedIn, onboardingPhase]);
+  }, [conversationId, contactsCount, freshOnboarding, isLoggedIn, onboardingPhase, skipIntroPopups]);
 
   useEffect(() => {
     const loadContacts = async () => {
@@ -491,9 +620,22 @@ export default function Chat() {
     void loadContacts();
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     resizeComposer();
   }, [inputValue]);
+
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    let width = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (width === el.clientWidth) return;
+      width = el.clientWidth;
+      resizeComposer();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   useLayoutEffect(() => {
     if (!pendingScrollAfterSendRef.current) return;
@@ -598,29 +740,9 @@ export default function Chat() {
       }
       setShowPostPaymentRegisterNudge(false);
       setPostPaymentAppliedCredits(null);
+      setPostPaymentStatus(null);
     }
   }, [isLoggedIn]);
-
-  // Auto-start tutorial for new users (no conversationId = fresh chat screen).
-  // Defer while paywall is open; retry after registration or onboarding complete.
-  useEffect(() => {
-    if (conversationId) return;
-    if (isTutorialDone()) return;
-    if (tutorialActive) return;
-    if (paywallState?.open) return;
-    if (showPostPaymentRegisterNudge) return;
-
-    const isFresh = (() => {
-      try { return sessionStorage.getItem(FRESH_ONBOARDING_KEY) === '1'; } catch { return false; }
-    })();
-    const delay = isFresh ? 600 : 1400;
-    const t = window.setTimeout(() => {
-      if (isTutorialDone()) return;
-      startTutorial();
-      try { sessionStorage.removeItem(FRESH_ONBOARDING_KEY); } catch { /* ignore */ }
-    }, delay);
-    return () => window.clearTimeout(t);
-  }, [conversationId, paywallState?.open, isLoggedIn, tutorialActive, startTutorial, showPostPaymentRegisterNudge]);
 
   // Tutorial: profile open on step 7 (регистрация); closed on steps 1–6
   useEffect(() => {
@@ -637,16 +759,13 @@ export default function Chat() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tutorialStep, tutorialActive]);
 
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('payment') !== 'success') return;
-    params.delete('payment');
-    const qs = params.toString();
-    const path = window.location.pathname;
-    window.history.replaceState({}, '', qs ? `${path}?${qs}` : path);
-
-    const onPaymentSuccess = async () => {
+  const checkPayment = useCallback(async () => {
       closePaywall();
+      setPostPaymentStatus('checking');
+      toast({
+        title: 'Проверяем оплату',
+        description: 'Сверяем зачисление запросов.',
+      });
 
       let applied = 0;
       let reconcileFailed = false;
@@ -665,19 +784,28 @@ export default function Chat() {
         reconcileFailed = true;
       }
 
-      const loggedIn = Boolean(getToken());
+      await queryClient.invalidateQueries({ queryKey: getGetMeQueryKey() });
 
-      if (loggedIn) {
+      const credited = !reconcileFailed && applied > 0;
+      setPostPaymentAppliedCredits(credited ? applied : null);
+      setPostPaymentStatus(credited ? 'credited' : 'unconfirmed');
+
+      const loggedIn = Boolean(getToken());
+      if (credited) {
         toast({
-          title: 'Спасибо!',
-          description: applied > 0
-            ? `Пакет зачислен: +${applied} запросов.`
-            : reconcileFailed
-              ? 'Оплата подтверждена, но баланс обновить не удалось. Попробуйте обновить страницу.'
-              : 'Оплата подтверждена. Баланс обновится автоматически.',
+          title: 'Запросы зачислены',
+          description: `Пакет зачислен: +${applied} запросов. Вопрос остался в поле — можно отправить его снова.`,
         });
       } else {
-        setPostPaymentAppliedCredits(applied > 0 ? applied : null);
+        toast({
+          title: 'Зачисление пока не подтверждено',
+          description: reconcileFailed
+            ? 'Не удалось проверить оплату. Повторите проверку чуть позже.'
+            : 'Новых зачислений пока нет. Если оплата прошла, проверьте баланс ещё раз чуть позже.',
+        });
+      }
+
+      if (credited && !loggedIn) {
         try {
           sessionStorage.setItem(POST_PAYMENT_REGISTER_NUDGE_KEY, '1');
         } catch {
@@ -685,10 +813,45 @@ export default function Chat() {
         }
         setShowPostPaymentRegisterNudge(true);
       }
-    };
+  }, [closePaywall, queryClient]);
 
-    void onPaymentSuccess();
-  }, [closePaywall]);
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('payment') !== 'success') return;
+    params.delete('payment');
+    const qs = params.toString();
+    const path = window.location.pathname;
+    window.history.replaceState({}, '', qs ? `${path}?${qs}` : path);
+    void checkPayment();
+  }, [checkPayment]);
+
+  const paymentReturnRef = useRef(
+    typeof window !== 'undefined'
+      && new URLSearchParams(window.location.search).get('payment') === 'success',
+  );
+
+  useEffect(() => {
+    const draft = readPaymentDraft();
+    if (!draft) return;
+
+    if (
+      draft.conversationId
+      && conversationId !== draft.conversationId
+      && (!conversationId || paymentReturnRef.current)
+    ) {
+      const search = window.location.search;
+      setLocation(`/chat/${draft.conversationId}${search}`, { replace: true });
+      return;
+    }
+
+    if (draft.conversationId && conversationId !== draft.conversationId) return;
+    setInputValue((prev) => (prev.trim() ? prev : draft.text));
+    if (draft.contactId != null) {
+      setSelectedContactId(draft.contactId);
+      setContactExtendedMode(draft.contactExtendedMode);
+    }
+    requestAnimationFrame(() => resizeComposer());
+  }, [conversationId, paywallState?.open, setLocation]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -753,6 +916,7 @@ export default function Chat() {
     }
     setShowPostPaymentRegisterNudge(false);
     setPostPaymentAppliedCredits(null);
+    setPostPaymentStatus(null);
   };
 
   const handleRetry = async (errorMsgId: number, userContent: string, userMsgId?: number) => {
@@ -765,6 +929,11 @@ export default function Chat() {
     trySendHaptic(lastSendHapticAtRef);
     try {
       const newConvId = await sendMessage(userContent, selectedContactId, contactExtendedMode, conversationId);
+      if (newConvId) clearPaymentDraft();
+      else {
+        const draft = readPaymentDraft();
+        if (draft?.text) setInputValue(draft.text);
+      }
       if (!conversationId && newConvId) {
         setLocation(`/chat/${newConvId}`, { replace: true });
       }
@@ -791,14 +960,47 @@ export default function Chat() {
   };
 
   const inputTooLong = inputValue.length > MAX_CHAT_MESSAGE_CHARS;
+  const quotaProfile = me as (typeof me & MeQuota) | undefined;
+  const availableRequests = getAvailableRequests(quotaProfile);
+  const nextRequestCost = getRequestCost(inputValue, selectedContactId, contactExtendedMode);
+  const cannotAffordNext =
+    Boolean(inputValue.trim())
+    && availableRequests != null
+    && Number.isFinite(availableRequests)
+    && nextRequestCost > availableRequests;
+  const basicContactCost = getRequestCost(inputValue, selectedContactId, false);
+  const canSwitchToBasic =
+    selectedContactId != null
+    && contactExtendedMode
+    && cannotAffordNext
+    && availableRequests != null
+    && basicContactCost <= availableRequests;
+
+  const canAffordText = (text: string) => {
+    const available = getAvailableRequests(quotaProfile);
+    if (available == null || !Number.isFinite(available)) return true;
+    return getRequestCost(text, selectedContactId, contactExtendedMode) <= available;
+  };
 
   const handleFollowUpSelect = async (prompt: string) => {
     if (!prompt.trim() || isStreaming) return;
+    if (!canAffordText(prompt)) {
+      toast({
+        title: 'Не хватает запросов',
+        description: 'Сократите вопрос или пополните пакет.',
+      });
+      return;
+    }
     trySendHaptic(lastSendHapticAtRef);
     pendingScrollAfterSendRef.current = true;
     autoScrollEnabledRef.current = true;
     try {
       const newConvId = await sendMessage(prompt.trim(), selectedContactId, contactExtendedMode, conversationId);
+      if (newConvId) clearPaymentDraft();
+      else {
+        const draft = readPaymentDraft();
+        if (draft?.text) setInputValue(draft.text);
+      }
       if (!conversationId && newConvId) {
         setLocation(`/chat/${newConvId}`, { replace: true });
       }
@@ -809,27 +1011,59 @@ export default function Chat() {
 
   const handleSend = async (e?: React.FormEvent) => {
     e?.preventDefault();
+    if (sending.current) return;
+    sending.current = true;
+    try {
+      await submitQuestion();
+    } finally {
+      sending.current = false;
+    }
+  };
+
+  const submitQuestion = async () => {
     if (!inputValue.trim() || isStreaming || inputTooLong) return;
-    if (needsConsent && !acceptLegal) {
+    if (!canAffordText(inputValue)) {
       toast({
-        title: 'Нужно согласие',
-        description: 'Отметьте галочку под полем ввода.',
+        title: 'Не хватает запросов',
+        description: 'Сократите вопрос или пополните пакет.',
       });
       return;
     }
-    if (needsConsent) {
+    if (!skipIntroPopups && needsConsent) {
+      if (!consentOpen || !acceptLegal) {
+        inputRef.current?.blur();
+        setConsentOpen(true);
+        return;
+      }
+      setSavingConsent(true);
+      setConsentError(false);
       const saved = await recordConsent();
+      setSavingConsent(false);
       if (!saved) {
-        toast({
-          title: 'Не удалось сохранить согласие',
-          description: 'Попробуйте ещё раз.',
-        });
+        setConsentError(true);
         return;
       }
       setNeedsConsent(false);
+      setConsentOpen(false);
     }
+    setFeedOpen(false);
     trySendHaptic(lastSendHapticAtRef);
     const text = inputValue.trim();
+    // A 402 can create an empty conversation before the payment redirect.
+    // The exact, unedited week prompt identifies the same review after a reload.
+    const review = !selectedContactId && (!conversationId || readPaymentDraft()?.text === text)
+      ? weekReviewKey(owner, text) : null;
+    if (review) {
+      try {
+        const previous = Number(localStorage.getItem(review));
+        if (previous > 0) {
+          clearPaymentDraft();
+          setInputValue('');
+          setLocation(`/chat/${previous}`);
+          return;
+        }
+      } catch { /* the answer remains available in chat history */ }
+    }
     setInputValue('');
     requestAnimationFrame(() => resizeComposer());
     pendingScrollAfterSendRef.current = true;
@@ -837,6 +1071,17 @@ export default function Chat() {
     autoScrollEnabledRef.current = true;
     try {
       const newConvId = await sendMessage(text, selectedContactId, contactExtendedMode, conversationId);
+      if (newConvId && review) {
+        try { localStorage.setItem(review, String(newConvId)); } catch { /* chat history is still available */ }
+      }
+      if (newConvId) clearPaymentDraft();
+      else {
+        const draft = readPaymentDraft();
+        if (draft?.text) {
+          setInputValue(draft.text);
+          requestAnimationFrame(() => resizeComposer());
+        }
+      }
       if (!conversationId && newConvId) {
         setLocation(`/chat/${newConvId}`, { replace: true });
       }
@@ -863,6 +1108,7 @@ export default function Chat() {
   };
 
   const requestContextSwitch = (nextId: number | null) => {
+    setFeedOpen(false);
     if (nextId === selectedContactId) return;
     if (!conversationId || displayMessages.length === 0) {
       setSelectedContactId(nextId);
@@ -930,13 +1176,43 @@ export default function Chat() {
         ];
 
   const showQuickPrompts = !isLoading && displayMessages.length === 0 && !showPostPaymentRegisterNudge;
+  const paymentDraft = readPaymentDraft();
   const showPostPaymentGuestHero =
-    showPostPaymentRegisterNudge && !isLoggedIn && isNew && !isLoading && selectedContactId == null;
+    showPostPaymentRegisterNudge
+    && !isLoggedIn
+    && isNew
+    && !isLoading
+    && selectedContactId == null
+    && !paymentDraft
+    && conversationId == null;
   const showPostPaymentChatNudge =
     showPostPaymentRegisterNudge && !isLoggedIn && !showPostPaymentGuestHero;
   const showSelfEmptyHero =
     isNew && !isLoading && selectedContactId == null && !showPostPaymentGuestHero;
-  const activeQuickPrompts = selectedContactId != null ? contactPromptSet : selfPrompts();
+  const lastEntry = useRef<string | null>(null);
+  const handledNewChat = useRef(0);
+  useLayoutEffect(() => {
+    if (conversationId) {
+      lastEntry.current = null;
+      return;
+    }
+    if (!showSelfEmptyHero || feedOpen) return;
+    const entry = `${owner}:${newChatCount}`;
+    if (lastEntry.current === entry) return;
+    lastEntry.current = entry;
+    setStarter(nextChatStarter(owner, handledNewChat.current !== newChatCount));
+    handledNewChat.current = newChatCount;
+  }, [conversationId, showSelfEmptyHero, feedOpen, owner, newChatCount]);
+  const showReturningHome = showSelfEmptyHero && !freshOnboarding && !starter;
+  const promptsBelowWelcome = showSelfEmptyHero && !starter;
+  const quickPrompts = showQuickPrompts && !feedOpen && !isStreamVisibleHere && (
+    <ChatQuickPromptSlider
+      prompts={selectedContactId != null ? contactPromptSet : selfPrompts()}
+      onSelect={setInputValue}
+      reduceMotion={reduceMotion}
+      variant={selectedContactId == null ? 'starter' : 'default'}
+    />
+  );
 
   useEffect(() => {
     followUpFetchAbortRef.current?.abort();
@@ -1074,6 +1350,69 @@ export default function Chat() {
     llmFollowUp,
   ]);
 
+  const lastUserQuestion = useMemo(() => {
+    const lastUser = [...displayMessages]
+      .reverse()
+      .find((m) => m.role === 'user' && m.content?.trim());
+    return lastUser?.content?.trim() || '';
+  }, [displayMessages]);
+
+  const saveOfferKey =
+    conversationId && lastFollowUp.messageId != null && lastUserQuestion
+      ? `${conversationId}:${lastFollowUp.messageId}`
+      : null;
+  const showSaveSituationOffer =
+    Boolean(saveOfferKey)
+    && !isStreaming
+    && saveOfferDismissedKey !== saveOfferKey
+    && !isSavedSituationOfferDismissed(saveOfferKey || '')
+    && !(
+      savedSituation
+      && savedSituation.conversationId === conversationId
+      && savedSituation.question === lastUserQuestion
+    );
+
+  useEffect(() => {
+    if (!conversationId) return;
+    if (!consumeSavedSituationOpen(conversationId)) return;
+    const item = readSavedSituation();
+    if (!item || item.conversationId !== conversationId) return;
+    setInputValue(savedSituationFollowUpPrompt(item.question));
+    if (item.contactId != null) {
+      setSelectedContactId(item.contactId);
+      setContactExtendedMode(item.contactExtendedMode);
+    }
+    requestAnimationFrame(() => resizeComposer());
+  }, [conversationId]);
+
+  const saveCurrentSituation = (delayDays: SavedSituationDelayDays) => {
+    if (!conversationId || !lastUserQuestion) return;
+    const next = writeSavedSituation({
+      question: lastUserQuestion,
+      conversationId,
+      contactId: selectedContactId,
+      contactExtendedMode,
+      delayDays,
+    });
+    if (next) setSavedSituation(next);
+  };
+
+  const openSavedSituation = () => {
+    const item = savedSituation ?? readSavedSituation();
+    if (!item) return;
+    if (item.conversationId !== conversationId && (inputValue.trim() || isStreaming || readPaymentDraft())) {
+      toast({ title: 'Сначала завершите текущий вопрос в чате' });
+      return;
+    }
+    setFeedOpen(false);
+    if (item.conversationId === conversationId) {
+      if (!inputValue.trim() && !isStreaming) setInputValue(savedSituationFollowUpPrompt(item.question));
+      return;
+    }
+    markSavedSituationOpen(item.conversationId);
+    setLocation(`/chat/${item.conversationId}`);
+  };
+
   return (
     <>
       <AppLayout immersive>
@@ -1084,7 +1423,33 @@ export default function Chat() {
         >
           {/* Header */}
           <header className="sticky top-0 z-40 flex min-h-[44px] items-center gap-2 bg-transparent px-3 py-1.5">
-            {showContactChatHeader ? (
+            {feedOpen ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setFeedOpen(false)}
+                  className="p-1.5 -ml-1 rounded-full hover:bg-white/5 text-muted-foreground hover:text-foreground transition shrink-0"
+                  aria-label="К чату"
+                >
+                  <ChevronLeft className="w-5 h-5" />
+                </button>
+                <div className="flex-1 flex items-center justify-center gap-2">
+                  <div className="w-7 h-7 rounded-full bg-gradient-to-br from-primary to-accent p-[1px]">
+                    <div className="w-full h-full rounded-full bg-background flex items-center justify-center overflow-hidden relative">
+                      <Sparkles className="w-3.5 h-3.5 text-primary/70 absolute" />
+                      <img
+                        src={`${import.meta.env.BASE_URL}images/avatar-bot.png`}
+                        alt="AstroBot"
+                        className="w-full h-full rounded-full object-cover relative z-10"
+                        onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                      />
+                    </div>
+                  </div>
+                  <h2 className="font-display font-semibold text-sm">Моя лента</h2>
+                </div>
+                <div className="w-10 shrink-0" />
+              </>
+            ) : showContactChatHeader ? (
               <>
                 {conversationId ? (
                   <button
@@ -1159,12 +1524,51 @@ export default function Chat() {
           {/* Messages */}
           <div
             ref={messagesScrollRef}
-            className={`flex-1 min-w-0 overflow-y-auto overflow-x-hidden overscroll-y-contain px-3 py-3 [overflow-anchor:none] ${
-              showContactModePicker || showSelfEmptyHero || showPostPaymentGuestHero ? 'flex flex-col' : 'space-y-4'
+            className={`flex-1 min-w-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none] ${
+              feedOpen
+                ? 'flex flex-col overflow-hidden px-0 py-0'
+                : `overflow-y-auto px-4 py-3 ${
+                    showContactModePicker || showSelfEmptyHero || showPostPaymentGuestHero ? 'flex flex-col' : ''
+                  }`
             }`}
             onTouchStart={stopAutoScroll}
             onPointerDown={stopAutoScroll}
           >
+            {feedOpen ? (
+              <LiveFeed embedded saved={savedSituation}
+                onChat={() => setFeedOpen(false)}
+                onSituation={() => { setFeedOpen(false); openSavedSituation(); }}
+                onResolve={() => {
+                  if (clearSavedSituation()) setSavedSituation(null);
+                  else toast({ title: 'Браузер не смог удалить ситуацию' });
+                }}
+                onRead={id => {
+                  if (id !== conversationId && (inputValue.trim() || isStreaming || readPaymentDraft())) {
+                    toast({ title: 'Сначала завершите текущий вопрос в чате' });
+                    return;
+                  }
+                  setFeedOpen(false);
+                  setLocation(`/chat/${id}`);
+                }}
+                onReview={question => {
+                  if (readPaymentDraft() || isStreaming) {
+                    toast({ title: 'Сначала завершите текущий вопрос в чате' });
+                    return;
+                  }
+                  if (inputValue.trim() && !window.confirm('Заменить неотправленный текст в чате вопросом о неделе?')) return;
+                  setFeedOpen(false);
+                  if (conversationId) setLocation('/chat');
+                  setSelectedContactId(null);
+                  setContactExtendedMode(false);
+                  startNewQuestion();
+                  setInputValue(question);
+                  requestAnimationFrame(() => resizeComposer());
+                }}
+              />
+            ) : (
+            <div className={`chat-thread flex min-w-0 flex-col ${
+              showContactModePicker || showSelfEmptyHero || showPostPaymentGuestHero ? 'min-h-0 flex-1' : ''
+            }`}>
             {isLoading && (
               <div className="flex justify-center py-10">
                 <div className="w-6 h-6 border-2 border-primary border-t-transparent rounded-full animate-spin" />
@@ -1192,15 +1596,21 @@ export default function Chat() {
                 <div className="chat-hero-welcome flex flex-1 flex-col items-center justify-center pb-12 pt-6 text-center">
                   <div className="mx-auto flex w-full max-w-md flex-col items-center px-2">
                     <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-full bg-primary/15 border border-primary/30 text-2xl">
-                      ✓
+                      {postPaymentStatus === 'credited' ? '✓' : '…'}
                     </div>
                     <h3 className="mb-2 w-full font-display text-lg font-semibold leading-snug text-foreground">
-                      Спасибо, всё прошло хорошо
+                      {postPaymentStatus === 'checking'
+                        ? 'Проверяем оплату'
+                        : postPaymentStatus === 'credited'
+                          ? 'Запросы зачислены'
+                          : 'Зачисление пока не подтверждено'}
                     </h3>
                     <p className="w-full text-[13px] leading-relaxed text-muted-foreground">
-                      {postPaymentAppliedCredits != null && postPaymentAppliedCredits > 0
-                        ? `Пакет зачислен: +${postPaymentAppliedCredits} запросов. `
-                        : 'Запросы привязаны к этому устройству. '}
+                      {postPaymentStatus === 'checking'
+                        ? 'Сверяем, поступили ли запросы на баланс.'
+                        : postPaymentAppliedCredits != null && postPaymentAppliedCredits > 0
+                          ? `Пакет зачислен: +${postPaymentAppliedCredits} запросов. `
+                          : 'Баланс пока не изменился. Если оплата прошла, обновите страницу чуть позже. '}
                       Если пройдёте регистрацию, я смогу помнить чаты при входе с другого телефона или браузера.
                     </p>
                     <div className="mt-5 flex w-full flex-col gap-2.5 sm:flex-row sm:justify-center">
@@ -1227,37 +1637,84 @@ export default function Chat() {
               </motion.div>
             )}
 
-            {showSelfEmptyHero && (
+            {showSelfEmptyHero && starter && (
+              <h2 className="my-auto px-2 text-center font-display text-2xl font-medium leading-tight">
+                {starter}
+              </h2>
+            )}
+            {showSelfEmptyHero && !starter && (
               <motion.div
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
-                className="flex min-h-0 flex-1 flex-col"
+                className="flex grow shrink-0 flex-col"
               >
                 <div className="mx-auto w-full max-w-md shrink-0" data-tutorial-id="forecast-card">
-                  <DailyForecastCard onAskQuestion={(q) => { setInputValue(q); }} />
+                  <DailyForecastCard
+                    defaultExpanded={freshOnboarding}
+                    showErrorState={freshOnboarding}
+                    showFollowUps={!freshOnboarding}
+                    onAskQuestion={(q) => { setInputValue(q); }}
+                  />
                 </div>
 
-                <div className="chat-hero-welcome flex flex-1 flex-col items-center justify-center pb-12 pt-2 text-center">
-                  <div className="mx-auto flex w-full max-w-md flex-col items-center">
-                    <img
-                      src={`${import.meta.env.BASE_URL}images/welcome-astrobot.png`}
-                      alt=""
-                      role="presentation"
-                      width={120}
-                      height={120}
-                      draggable={false}
-                      className="mb-4 h-[7.5rem] w-[7.5rem] shrink-0 object-contain object-center"
-                    />
-                    <h3 className="mb-2 w-full font-display text-lg font-semibold leading-snug text-foreground">
-                      {SELF_EMPTY_HEADING}
-                    </h3>
-                    <p
-                      data-tutorial-id="free-requests"
-                      className="w-full text-[13px] leading-normal text-muted-foreground"
-                    >
-                      {SELF_EMPTY_WELCOME}
-                    </p>
+                <div className="chat-welcome-panel mx-auto flex w-full max-w-md grow flex-col justify-center gap-2 pt-3">
+                  <div className="chat-welcome-stage">
+                    <div className="flex items-center gap-2">
+                      <div className="chat-welcome-mascot">
+                        <img src={`${import.meta.env.BASE_URL}images/welcome-astrobot.png`} alt="" width={360} height={240} draggable={false} />
+                      </div>
+                      <div className="min-w-0 [overflow-wrap:anywhere]">
+                        <h3 className="mb-1 font-display text-lg font-semibold leading-tight">
+                          {showReturningHome
+                            ? profileName ? `С возвращением, ${profileName}!` : 'С возвращением!'
+                            : SELF_EMPTY_HEADING}
+                        </h3>
+                        <p data-tutorial-id={showReturningHome ? undefined : 'free-requests'} className="text-sm leading-snug text-foreground/75">
+                          {showReturningHome && lastConversation
+                            ? 'Продолжим прошлый разговор или начнём новый?'
+                            : SELF_EMPTY_WELCOME}
+                        </p>
+                      </div>
+                    </div>
+                    {showReturningHome && lastConversation && (
+                      <div className="mx-2 mt-3 border-t border-white/10 pt-2">
+                        <button
+                          type="button"
+                          onClick={() => setLocation(`/chat/${lastConversation.id}`)}
+                          className="group flex min-h-11 w-full items-center gap-3 text-left"
+                        >
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-sm font-medium text-primary group-hover:underline">
+                              Продолжить последний разговор
+                            </span>
+                            <span className="mt-1 line-clamp-2 text-sm text-foreground/85 [overflow-wrap:anywhere]">
+                              {lastConversation.title?.trim() || 'Разговор с АстроБотом'}
+                            </span>
+                          </span>
+                          <ChevronLeft className="size-5 shrink-0 rotate-180 text-primary" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            startNewQuestion();
+                            inputRef.current?.focus();
+                          }}
+                          className="mt-1 min-h-11 text-sm font-medium text-primary hover:underline"
+                        >
+                          + Новый вопрос
+                        </button>
+                      </div>
+                    )}
                   </div>
+                  {promptsBelowWelcome && quickPrompts}
+                  {showReturningHome && savedSituation && (
+                    <button type="button" onClick={openSavedSituation}
+                      className="min-h-11 px-2 text-left text-sm text-primary hover:underline">
+                      {isSavedSituationDue(savedSituation)
+                        ? 'Пора вернуться к сохранённому вопросу'
+                        : `Сохранённый вопрос · проверить ${formatSavedSituationDate(savedSituation.checkAt)}`}
+                    </button>
+                  )}
                 </div>
               </motion.div>
             )}
@@ -1273,34 +1730,53 @@ export default function Chat() {
                 msg.id === streamingLocalMessageId &&
                 localMsgIdSet.has(msg.id) &&
                 idx === displayMessages.length - 1;
+              const dayLabel = formatChatDay(msg.createdAt);
+              const prevDay = idx > 0 ? formatChatDay(displayMessages[idx - 1]?.createdAt) : '';
+              const timeLabel = formatChatTime(msg.createdAt);
+              const sameSpeaker = idx > 0 && displayMessages[idx - 1]?.role === msg.role && dayLabel === prevDay;
+              const canCopy = !!msg.content?.trim() && !isStreamingMsg;
               return (
+              <React.Fragment key={msg.id || idx}>
+              {dayLabel && dayLabel !== prevDay && (
+                <div className="chat-day-rule" role="separator">
+                  <span>{dayLabel}</span>
+                </div>
+              )}
               <motion.div
-                key={msg.id || idx}
                 data-chat-row={msg.role}
                 initial={localMsgIdSet.has(msg.id) ? { opacity: 0, y: msg.role === 'user' ? 10 : 5 } : false}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
-                className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'} ${sameSpeaker ? 'mt-1.5' : 'mt-3.5'}`}
               >
                 {msg.role !== 'user' && (
-                  <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary/20 to-primary/5 border border-primary/25 flex items-center justify-center mr-3 mt-1 shrink-0 overflow-hidden relative">
-                    <Sparkles className="w-4 h-4 text-primary/60 absolute" />
-                    <img
-                      src={`${import.meta.env.BASE_URL}images/avatar-bot.png`}
-                      alt="Bot"
-                      className="w-full h-full object-cover relative z-10"
-                      onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                    />
-                  </div>
+                  sameSpeaker ? (
+                    <div className="mr-2.5 w-8 shrink-0" aria-hidden />
+                  ) : (
+                    <div className="chat-bot-avatar mt-0.5 mr-2.5 shrink-0">
+                      <Sparkles className="absolute inset-0 m-auto h-3.5 w-3.5 text-primary/60" />
+                      <img
+                        src={`${import.meta.env.BASE_URL}images/avatar-bot.png`}
+                        alt="Bot"
+                        className="relative z-10 h-full w-full object-cover"
+                        onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                      />
+                    </div>
+                  )
                 )}
-                <div className={msg.role === 'user' ? 'max-w-[82%] min-w-0 flex flex-col' : 'flex-1 min-w-0 flex flex-col'}>
+                <div className={msg.role === 'user' ? 'flex max-w-[min(82%,28rem)] min-w-0 flex-col items-end' : 'flex min-w-0 max-w-[min(100%,36rem)] flex-1 flex-col'}>
+                  {msg.role !== 'user' && !sameSpeaker && (
+                    <p className="mb-1 px-1 text-[11px] tracking-wide text-primary/70">AstroBot</p>
+                  )}
                   <div
-                    className={`min-w-0 ${
+                    className={`min-w-0 w-fit max-w-full ${
                       msg.role === 'user'
-                        ? 'rounded-2xl p-4 bg-[rgba(201,162,39,0.12)] border border-[rgba(201,162,39,0.2)] text-foreground rounded-tr-sm break-words overflow-x-hidden'
-                        : 'rounded-2xl p-5 bg-white/[0.04] border border-white/[0.06] shadow-[0_2px_12px_rgba(0,0,0,0.15)] break-words overflow-x-hidden [&_pre]:max-w-full [&_pre]:overflow-x-auto streaming-message-content'
+                        ? 'chat-bubble-user rounded-[20px] rounded-br-md px-3.5 py-2.5 break-words overflow-x-hidden'
+                        : 'chat-bubble-bot rounded-[20px] rounded-bl-md px-4 py-3 break-words overflow-x-hidden [&_pre]:max-w-full [&_pre]:overflow-x-auto streaming-message-content'
                     }`}
-                    style={{ fontSize: '16px', lineHeight: 1.65, fontWeight: 400 }}
+                    style={msg.role === 'user'
+                      ? { fontSize: '15.5px', lineHeight: 1.5, fontWeight: 500 }
+                      : { fontSize: '16px', lineHeight: 1.65, fontWeight: 400 }}
                   >
                     {msg.role !== 'user' ? (
                       msg.content?.trim() ? (
@@ -1318,7 +1794,24 @@ export default function Chat() {
                           <svg className="w-1.5 h-1.5 text-primary typing-dot" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" /></svg>
                         </div>
                       )
-                    ) : msg.content}
+                    ) : (
+                      <p className="whitespace-pre-wrap">{msg.content}</p>
+                    )}
+                    {(timeLabel || canCopy) && (
+                      <div className="chat-bubble-meta">
+                        {timeLabel && <span className="text-[10px] tabular-nums">{timeLabel}</span>}
+                        {canCopy && (
+                          <button
+                            type="button"
+                            onClick={() => copyMessage(String(msg.content))}
+                            aria-label="Скопировать"
+                            className="chat-copy-btn"
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
                   {msg.role === 'assistant' &&
                     !isErrMsg &&
@@ -1332,17 +1825,58 @@ export default function Chat() {
                         onSelect={(chip) => handleFollowUpSelect(chip.prompt)}
                       />
                     )}
-                  {msg.content?.trim() && !isStreamingMsg && (
-                    <div className={`mt-1.5 flex gap-1.5 ${msg.role === 'user' ? 'self-end' : 'self-start'}`}>
-                      <button
-                        type="button"
-                        onClick={() => copyMessage(String(msg.content))}
-                        className="text-[11px] inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border/60 hover:border-primary/40 hover:text-primary transition"
-                      >
-                        <Copy className="w-3 h-3" />
-                        Скопировать
-                      </button>
-                      {isErrMsg && precedingUserMsg && (
+                  {msg.role === 'assistant' &&
+                    !isErrMsg &&
+                    !isStreamingMsg &&
+                    msg.id === lastFollowUp.messageId &&
+                    showSaveSituationOffer && (
+                      <div className="mt-2.5 px-1">
+                        <p className="text-[12px] leading-snug text-muted-foreground">
+                          Сохранить этот вопрос и вернуться к нему позже. Напоминание останется в этом браузере, без рассылки.
+                        </p>
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => saveCurrentSituation(3)}
+                            className="rounded-full border border-primary/30 bg-primary/10 px-2.5 py-1 text-[12px] text-foreground hover:bg-primary/15"
+                          >
+                            Через 3 дня
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => saveCurrentSituation(7)}
+                            className="rounded-full border border-primary/30 bg-primary/10 px-2.5 py-1 text-[12px] text-foreground hover:bg-primary/15"
+                          >
+                            Через неделю
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              if (!saveOfferKey) return;
+                              dismissSavedSituationOffer(saveOfferKey);
+                              setSaveOfferDismissedKey(saveOfferKey);
+                            }}
+                            className="rounded-full border border-white/10 px-2.5 py-1 text-[12px] text-muted-foreground hover:text-foreground"
+                          >
+                            Не сейчас
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  {msg.role === 'assistant' &&
+                    !isErrMsg &&
+                    !isStreamingMsg &&
+                    msg.id === lastFollowUp.messageId &&
+                    savedSituation
+                    && savedSituation.conversationId === conversationId
+                    && savedSituation.question === lastUserQuestion && (
+                      <p className="mt-2 text-[12px] text-muted-foreground">
+                        Вопрос сохранён. Проверить {formatSavedSituationDate(savedSituation.checkAt)}.
+                      </p>
+                    )}
+                  {isErrMsg && canCopy && (
+                    <div className="mt-1.5 flex gap-1.5 self-start">
+                      {precedingUserMsg && (
                         <button
                           type="button"
                           onClick={() => handleRetry(msg.id, String(precedingUserMsg.content), precedingUserMsg.id)}
@@ -1353,7 +1887,7 @@ export default function Chat() {
                           Повторить
                         </button>
                       )}
-                      {isErrMsg && failureCount >= 3 && (
+                      {failureCount >= 3 && (
                         <button
                           type="button"
                           onClick={handleUrgentSupport}
@@ -1366,6 +1900,7 @@ export default function Chat() {
                   )}
                 </div>
               </motion.div>
+              </React.Fragment>
               );
             })}
 
@@ -1375,18 +1910,25 @@ export default function Chat() {
                 animate={{ opacity: 1, y: 0 }}
                 className="flex justify-start"
               >
-                <div className="w-8 h-8 rounded-full bg-gradient-to-br from-primary/20 to-primary/5 border border-primary/25 flex items-center justify-center mr-3 mt-1 shrink-0 overflow-hidden relative">
-                  <Sparkles className="w-4 h-4 text-primary/60 absolute" />
+                <div className="chat-bot-avatar mr-2.5 mt-0.5 shrink-0">
+                  <Sparkles className="absolute inset-0 m-auto h-3.5 w-3.5 text-primary/60" />
                   <img
                     src={`${import.meta.env.BASE_URL}images/avatar-bot.png`}
                     alt="Bot"
-                    className="w-full h-full object-cover relative z-10"
+                    className="relative z-10 h-full w-full object-cover"
                     onError={(e) => { e.currentTarget.style.display = 'none'; }}
                   />
                 </div>
-                <div className="flex-1 min-w-0 prose prose-invert prose-p:leading-relaxed prose-sm max-w-none py-1">
+                <div className="chat-bubble-bot min-w-0 max-w-[min(100%,36rem)] flex-1 rounded-[20px] rounded-bl-md px-4 py-3 prose prose-invert prose-p:leading-relaxed prose-sm">
                   <p className="text-sm leading-relaxed">
-                    Хотел сказать: если ты пройдешь регистрацию, я смогу помнить твои чаты даже при входе с другого устройства.
+                    {postPaymentStatus === 'checking'
+                      ? `Проверяем оплату.${paymentDraft ? ' Вопрос остался в поле — отправлять его сам не буду.' : ''} `
+                      : postPaymentStatus === 'credited' && postPaymentAppliedCredits
+                        ? `Зачислено +${postPaymentAppliedCredits} запросов.${paymentDraft ? ' Вопрос остался в поле.' : ''} `
+                        : postPaymentStatus === 'unconfirmed'
+                          ? `Зачисление пока не подтверждено.${paymentDraft ? ' Вопрос остался в поле.' : ''} `
+                          : ''}
+                    Если ты пройдешь регистрацию, я смогу помнить твои чаты даже при входе с другого устройства.
                     Сейчас память и пакеты запросов привязаны только к этому браузеру и этому устройству.
                     Если захочешь - можно зарегистрироваться сейчас или через меню (кнопка-бургер) внизу профиля.
                   </p>
@@ -1414,27 +1956,72 @@ export default function Chat() {
             )}
 
             <div className="h-4 shrink-0" aria-hidden />
+            </div>
+            )}
           </div>
 
           {/* Bottom: quick prompts + input + nav */}
           <div className="chat-composer-dock shrink-0">
-          <div data-tutorial-id="composer-area">
-          {showQuickPrompts && (
-            <ChatQuickPromptSlider
-              prompts={activeQuickPrompts}
-              onSelect={setInputValue}
-              reduceMotion={reduceMotion}
-              variant={selectedContactId == null ? 'starter' : 'default'}
-            />
-          )}
+          <div className="mx-auto w-full max-w-[42rem]" data-tutorial-id="composer-area">
+          {!promptsBelowWelcome && quickPrompts}
           <div className="px-4 pb-2 pt-0">
-            <p className="px-3 pb-1.5 text-center text-[11px] leading-tight text-muted-foreground/70">
+            <p className="pb-1 text-center text-[11px] leading-tight text-muted-foreground/70">
               АстроБот может допускать ошибки. Проверяйте важную информацию.
             </p>
+            {postPaymentStatus && (
+              <p className="px-1 pb-1 text-[11px] leading-tight text-muted-foreground">
+                {postPaymentStatus === 'checking'
+                  ? 'Проверяем зачисление…'
+                  : postPaymentStatus === 'credited' && postPaymentAppliedCredits
+                    ? `Зачислено: +${postPaymentAppliedCredits}`
+                    : 'Зачисление пока не подтверждено'}
+                {postPaymentStatus === 'unconfirmed' && (
+                  <button type="button" className="ml-2 py-1 text-primary underline" onClick={() => void checkPayment()}>
+                    Проверить ещё раз
+                  </button>
+                )}
+              </p>
+            )}
+
+            {cannotAffordNext && (
+              <div className="mb-1.5 rounded-xl border border-amber-400/20 bg-amber-400/10 px-3 py-2 text-[12px] leading-snug text-amber-100">
+                {availableRequests === 0 ? 'Запросы закончились.' : 'Не хватает запросов.'}
+                {nextRequestCost > 1 && !!availableRequests && !canSwitchToBasic && ' Можно сократить вопрос.'}
+                <button type="button" className="mt-1 block text-primary hover:underline" onClick={() => {
+                  writePaymentDraft({ text: inputValue, conversationId, contactId: selectedContactId, contactExtendedMode });
+                  setTopUpOpen(true);
+                }}>Пополнить пакет</button>
+                {canSwitchToBasic && (
+                  <button
+                    type="button"
+                    onClick={() => void persistContactExtendedMode(false)}
+                    className="mt-1 block text-primary hover:underline"
+                  >
+                    Перейти в базовый режим
+                  </button>
+                )}
+              </div>
+            )}
+            {inputValue.trim().length >= LONG_QUESTION_CHARS && inputValue.length <= CHAR_COUNTER_THRESHOLD && (
+              <div className="mb-1 text-right text-xs tabular-nums text-muted-foreground">
+                {inputValue.trim().length} символов · от {LONG_QUESTION_CHARS} вопрос стоит дороже
+              </div>
+            )}
             {inputValue.length > CHAR_COUNTER_THRESHOLD && (
               <div className={`text-right text-xs mb-1 tabular-nums ${inputValue.length > MAX_CHAT_MESSAGE_CHARS ? 'text-destructive font-medium' : inputValue.length > MAX_CHAT_MESSAGE_CHARS * 0.9 ? 'text-yellow-500' : 'text-muted-foreground'}`}>
                 {inputValue.length}/{MAX_CHAT_MESSAGE_CHARS}
               </div>
+            )}
+            {availableRequests != null && (
+              <p className="px-1 pb-1 text-right text-[11px] leading-tight text-muted-foreground">
+                Доступно: {formatRequestCount(availableRequests)}
+                {inputValue.trim()
+                  ? ` · Этот вопрос: ${nextRequestCost}`
+                  : ''}
+                {inputValue.trim().length >= LONG_QUESTION_CHARS
+                  ? ' · длинный вопрос'
+                  : ''}
+              </p>
             )}
             <form data-tutorial-id="chat-input" onSubmit={handleSend} className="relative flex items-end">
               <textarea
@@ -1446,26 +2033,26 @@ export default function Chat() {
                   setTimeout(() => inputRef.current?.focus(), 0);
                 }}
                 onChange={(e) => {
+                  if (paymentDraft && e.target.value.trim() !== paymentDraft.text) clearPaymentDraft();
                   setInputValue(e.target.value);
                   resizeComposer();
                 }}
-                onInput={resizeComposer}
                 placeholder={
                   selectedContactId
                     ? contactExtendedMode
                       ? 'Прогноз, этапы отношений, сценарий...'
                       : 'Что с ним сейчас, что между вами...'
-                    : 'Спросите звёзды...'
+                    : 'Напиши свой вопрос...'
                 }
                 rows={1}
-                className="w-full min-h-[52px] max-h-[140px] resize-none overflow-y-auto rounded-3xl border border-white/[0.08] bg-white/[0.04] py-3 pl-4 pr-14 text-foreground leading-relaxed outline-none backdrop-blur-sm transition-all placeholder:text-muted-foreground focus:border-primary/35 focus:ring-1 focus:ring-primary/30"
+                className="w-full min-h-[52px] max-h-[min(140px,14dvh)] resize-none overflow-y-auto rounded-3xl border border-white/[0.08] bg-white/[0.04] py-3 pl-4 pr-14 text-base text-foreground leading-6 outline-none backdrop-blur-sm transition-colors placeholder:text-muted-foreground focus:border-primary/35 focus:ring-1 focus:ring-primary/30"
                 disabled={isStreaming}
               />
               <motion.button
                 type="submit"
-                disabled={!inputValue.trim() || isStreaming || inputTooLong || (needsConsent && !acceptLegal)}
+                disabled={!inputValue.trim() || isStreaming || inputTooLong || cannotAffordNext}
                 onPointerDown={() => {
-                  if (isStreaming || !inputValue.trim() || inputTooLong) return;
+                  if (isStreaming || !inputValue.trim() || inputTooLong || cannotAffordNext) return;
                   trySendHaptic(lastSendHapticAtRef);
                 }}
                 whileTap={
@@ -1480,24 +2067,35 @@ export default function Chat() {
                 <Send className="w-4 h-4 ml-0.5" />
               </motion.button>
             </form>
-            {needsConsent && (
-              <label className="mt-2 flex items-start gap-2 px-2 text-left text-[11px] leading-snug text-muted-foreground">
-                <input
-                  type="checkbox"
-                  className="mt-0.5"
-                  checked={acceptLegal}
-                  onChange={(e) => setAcceptLegal(e.target.checked)}
-                />
-                <ConsentCheckboxText />
-              </label>
-            )}
+            <Dialog open={consentOpen} onOpenChange={(open) => {
+              if (savingConsent) return;
+              setConsentOpen(open);
+              setAcceptLegal(false);
+              setConsentError(false);
+            }}>
+              <DialogContent className="w-[calc(100%-2rem)] max-w-sm rounded-2xl p-5" onCloseAutoFocus={(event) => event.preventDefault()}>
+                <DialogTitle className="pr-6">Перед первым вопросом</DialogTitle>
+                <DialogDescription>Подтверди согласие, чтобы отправить вопрос.</DialogDescription>
+                <label className="flex items-start gap-3 text-sm leading-relaxed">
+                  <input type="checkbox" className="mt-1 size-5 shrink-0" checked={acceptLegal}
+                    disabled={savingConsent} onChange={(e) => setAcceptLegal(e.target.checked)} />
+                  <ConsentCheckboxText />
+                </label>
+                {consentError && <p role="alert" className="text-sm text-destructive">Не удалось сохранить согласие. Попробуй ещё раз.</p>}
+                <button type="button" disabled={!acceptLegal || savingConsent} onClick={() => void handleSend()}
+                  className="rounded-full bg-primary px-4 py-3 font-semibold text-primary-foreground disabled:opacity-50">
+                  {savingConsent ? 'Сохраняем…' : 'Согласиться и отправить'}
+                </button>
+                <DialogClose disabled={savingConsent} className="py-2 text-sm">Вернуться к вопросу</DialogClose>
+              </DialogContent>
+            </Dialog>
           </div>
           </div>
           {/* Nav tabs — part of the unified bottom panel */}
           <div data-bottom-nav className="flex pb-safe">
             <button
               type="button"
-              onClick={() => { if (showProfile) setShowProfile(false); setShowHistory((v) => !v); }}
+              onClick={() => { setFeedOpen(false); if (showProfile) setShowProfile(false); setShowHistory((v) => !v); }}
               data-tutorial-id="nav-history"
               aria-label="История диалогов"
               className={`flex-1 flex flex-col items-center justify-center py-2 min-h-[44px] transition-colors touch-manipulation ${showHistory ? 'text-primary' : 'text-muted-foreground'}`}
@@ -1505,9 +2103,14 @@ export default function Chat() {
               <MessageSquare className="w-5 h-5" />
               <span className="text-[10px] mt-0.5 leading-none">История</span>
             </button>
+            <button type="button" onClick={() => { setShowHistory(false); setShowProfile(false); setFeedOpen((v) => !v); }}
+              className={`flex min-h-[44px] flex-1 flex-col items-center justify-center py-2 ${feedOpen ? 'text-primary' : 'text-muted-foreground'}`}>
+              <BookOpen className="size-5" />
+              <span className="mt-0.5 text-[10px] leading-none">Моя лента</span>
+            </button>
             <button
               type="button"
-              onClick={() => { if (showHistory) setShowHistory(false); setShowProfile((v) => !v); }}
+              onClick={() => { setFeedOpen(false); if (showHistory) setShowHistory(false); setShowProfile((v) => !v); }}
               data-tutorial-id="nav-profile"
               aria-label="Профиль"
               className={`flex-1 flex flex-col items-center justify-center py-2 min-h-[44px] transition-colors touch-manipulation ${showProfile ? 'text-primary' : 'text-muted-foreground'}`}
@@ -1529,6 +2132,11 @@ export default function Chat() {
 
       <HistoryDrawer
         open={showHistory}
+        onNewChat={() => {
+          setFeedOpen(false);
+          setSelectedContactId(null);
+          startNewQuestion();
+        }}
         onClose={() => setShowHistory(false)}
         onLoginClick={() => setShowAuthModal(true)}
       />
@@ -1540,8 +2148,8 @@ export default function Chat() {
       />
 
       <PaywallSheet
-        open={Boolean(paywallState?.open)}
-        onClose={closePaywall}
+        open={topUpOpen || Boolean(paywallState?.open)}
+        onClose={() => { setTopUpOpen(false); closePaywall(); }}
         reason={paywallState?.message}
       />
 

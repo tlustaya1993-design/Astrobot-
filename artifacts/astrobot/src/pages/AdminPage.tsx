@@ -1,8 +1,18 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { AppLayout } from "@/components/layout/AppLayout";
+import ProductEconomics from "@/components/billing/ProductEconomics";
 import { getAuthHeaders } from "@/lib/session";
 import { useAuth } from "@/context/AuthContext";
 import { toast } from "@/hooks/use-toast";
+
+type ActivationFunnel = {
+  periodDays: number | null;
+  newProfiles: number;
+  withConsent: number;
+  onboardingDone: number;
+  firstQuestion: number;
+  savedAnswer: number;
+};
 
 type AdminMetrics = {
   registered: number;
@@ -23,7 +33,27 @@ type AdminMetrics = {
   todayChatted: number;
   todayPaid: number;
   todayRevenue: number;
+  activationFunnel7d: ActivationFunnel;
+  activationFunnelAll: ActivationFunnel;
 };
+
+const EMPTY_FUNNEL: ActivationFunnel = {
+  periodDays: null,
+  newProfiles: 0,
+  withConsent: 0,
+  onboardingDone: 0,
+  firstQuestion: 0,
+  savedAnswer: 0,
+};
+
+function FunnelStep({ label, value }: { label: string; value: number }) {
+  return (
+    <div className="flex-1 text-center min-w-[4.5rem]">
+      <p className="text-base font-semibold">{value.toLocaleString("ru-RU")}</p>
+      <p className="text-xs text-muted-foreground">{label}</p>
+    </div>
+  );
+}
 
 type ServiceStatus = "ok" | "degraded" | "error";
 
@@ -39,10 +69,33 @@ type SystemStatus = {
   checks: ServiceCheck[];
 };
 
+const AUDIENCE_LABELS = {
+  guest: "Гости",
+  registered: "Зарегистрированные",
+  tetia: "Тётя",
+  team: "Команда и тесты",
+  unknown: "Без профиля",
+  total: "Всего",
+};
+
+type AudienceRow = {
+  segment: keyof typeof AUDIENCE_LABELS;
+  activeProfiles: number;
+  userMessages: number;
+  chatDays: number;
+  profileDays: number;
+  gross: number;
+  revenue: number;
+  paymentsCount: number;
+  refunded: number;
+  refundsCount: number;
+};
+
 type AdminFinance = {
   revenue: number;
   refunded: number;
   paymentsCount: number;
+  audience?: AudienceRow[];
 };
 
 type FinancePeriod = "today" | "7d" | "30d" | "all" | "custom";
@@ -72,14 +125,95 @@ function getPeriodDates(period: FinancePeriod, customFrom: string, customTo: str
     return { from: d.toISOString(), to: now.toISOString() };
   }
   if (period === "custom") {
-    const to = customTo ? new Date(customTo + "T23:59:59").toISOString() : now.toISOString();
-    return { from: customFrom ? new Date(customFrom).toISOString() : "", to };
+    const to = customTo ? new Date(customTo + "T23:59:59.999").toISOString() : now.toISOString();
+    return { from: customFrom ? new Date(customFrom + "T00:00:00").toISOString() : "", to };
   }
   return { from: "", to: "" }; // all
 }
 
 function fmtRub(n: number): string {
   return n.toLocaleString("ru-RU", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " ₽";
+}
+
+function AudienceTable({ title, rows, columns }: {
+  title: string;
+  rows: AudienceRow[];
+  columns: { label: string; value: (row: AudienceRow) => string }[];
+}) {
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-xs text-right tabular-nums">
+        <caption className="text-left font-medium pb-1">{title}</caption>
+        <thead className="text-muted-foreground">
+          <tr>
+            <th scope="col" className="text-left py-2">Аудитория</th>
+            {columns.map(({ label }) => <th scope="col" key={label} className="pl-3 py-2">{label}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map(row => (
+            <tr key={row.segment} className={`border-t border-border ${row.segment === "total" ? "font-semibold" : ""}`}>
+              <th scope="row" className="text-left font-[inherit] py-2">{AUDIENCE_LABELS[row.segment]}</th>
+              {columns.map(({ label, value }) => <td key={label} className="pl-3 whitespace-nowrap">{value(row)}</td>)}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function AudienceReport({ finance }: { finance: AdminFinance }) {
+  const { audience } = finance;
+  const total = audience?.find(row => row.segment === "total");
+  return (
+    <div className="space-y-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+        <div className="rounded-lg bg-background border border-border px-3 py-2">
+          <p className="text-xs text-muted-foreground">До возвратов</p>
+          <p className="text-lg font-semibold">{fmtRub(total?.gross ?? finance.revenue + finance.refunded)}</p>
+          <p className="text-xs text-muted-foreground">Платежей: {total?.paymentsCount ?? finance.paymentsCount}</p>
+        </div>
+        <div className="rounded-lg bg-background border border-border px-3 py-2">
+          <p className="text-xs text-muted-foreground">Возвраты</p>
+          <p className="text-lg font-semibold text-destructive">{fmtRub(total?.refunded ?? finance.refunded)}</p>
+          {total && <p className="text-xs text-muted-foreground">Возвратов: {total.refundsCount}</p>}
+        </div>
+        <div className="rounded-lg bg-background border border-border px-3 py-2">
+          <p className="text-xs text-muted-foreground">После возвратов</p>
+          <p className="text-lg font-semibold text-green-400">{fmtRub(finance.revenue)}</p>
+        </div>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        Прежний итог (только succeeded): платежей — {finance.paymentsCount}, возвратов на {fmtRub(finance.refunded)}, после возвратов — {fmtRub(finance.revenue)}.
+      </p>
+      {audience && total ? (
+        <>
+          <AudienceTable title="Платежи и возвраты" rows={audience} columns={[
+            { label: "Платежей", value: r => r.paymentsCount.toLocaleString("ru-RU") },
+            { label: "До возвратов", value: r => fmtRub(r.gross) },
+            { label: "Возвратов", value: r => r.refundsCount.toLocaleString("ru-RU") },
+            { label: "Возвращено", value: r => fmtRub(r.refunded) },
+            { label: "Осталось", value: r => fmtRub(r.revenue) },
+          ]} />
+          <p className="text-xs text-muted-foreground">
+            Период — по дате создания платежа. Учтены succeeded и refunded. Платёж со статусом refunded или датой возврата считается возвращённым полностью, даже если возврат был позже. Остаток — выручка, не прибыль.
+          </p>
+          <AudienceTable title="Активность в чате" rows={audience} columns={[
+            { label: "Сообщений", value: r => r.userMessages.toLocaleString("ru-RU") },
+            { label: "Активных профилей", value: r => r.activeProfiles.toLocaleString("ru-RU") },
+            { label: "Дней чата", value: r => r.chatDays.toLocaleString("ru-RU") },
+            { label: "Профиле-дней", value: r => r.profileDays.toLocaleString("ru-RU") },
+          ]} />
+          <div className="text-xs text-muted-foreground space-y-1">
+            <p>Только сохранённые сообщения пользователя, без ответов бота. Активный профиль написал хотя бы раз. Без профиля считаются сообщения и дни, но не люди.</p>
+            <p>Дни чата — уникальные даты UTC. В итоге общая дата учитывается один раз, в профиле-днях — по разу для каждого активного профиля. Границы выбранных дат — по местному времени.</p>
+            <p>Группа определяется по профилю сейчас, а не на дату операции. Сначала администраторы и тесты, затем источник «Тётя», остальные — с почтой или без. После регистрации прошлые сообщения гостя могут перейти в другую группу.</p>
+          </div>
+        </>
+      ) : <p className="text-xs text-muted-foreground">Разбивка недоступна. Показаны только платежи succeeded.</p>}
+    </div>
+  );
 }
 
 type AdminUser = {
@@ -117,6 +251,7 @@ export default function AdminPage() {
   const [statusLoading, setStatusLoading] = useState(false);
   const [finance, setFinance] = useState<AdminFinance | null>(null);
   const [financeLoading, setFinanceLoading] = useState(false);
+  const financeRequest = React.useRef<AbortController | null>(null);
   const [financePeriod, setFinancePeriod] = useState<FinancePeriod>("30d");
   const [customFrom, setCustomFrom] = useState("");
   const [customTo, setCustomTo] = useState("");
@@ -163,6 +298,8 @@ export default function AdminPage() {
         todayChatted: payload.todayChatted ?? 0,
         todayPaid: payload.todayPaid ?? 0,
         todayRevenue: payload.todayRevenue ?? 0,
+        activationFunnel7d: payload.activationFunnel7d ?? { ...EMPTY_FUNNEL, periodDays: 7 },
+        activationFunnelAll: payload.activationFunnelAll ?? EMPTY_FUNNEL,
       });
     } catch {
       // metrics are best-effort, skip toast noise
@@ -189,15 +326,25 @@ export default function AdminPage() {
     }
   };
 
+  const clearFinance = () => {
+    financeRequest.current?.abort();
+    setFinance(null);
+    setFinanceLoading(false);
+  };
+
   const fetchFinance = async (period: FinancePeriod, cfrom: string, cto: string) => {
+    clearFinance();
+    const controller = new AbortController();
+    financeRequest.current = controller;
     setFinanceLoading(true);
     try {
       const { from, to } = getPeriodDates(period, cfrom, cto);
       const params = new URLSearchParams();
       if (from) params.set("from", from);
       if (to) params.set("to", to);
-      const res = await fetch(`/api/admin/finance?${params.toString()}`, { headers: getAuthHeaders() });
+      const res = await fetch(`/api/admin/finance?${params.toString()}`, { headers: getAuthHeaders(), signal: controller.signal });
       const payload = (await res.json()) as { ok?: boolean; error?: string } & Partial<AdminFinance>;
+      if (controller.signal.aborted) return;
       if (!res.ok || !payload.ok) {
         noteAccess(res, payload);
         throw new Error(payload.error || `Ошибка (${res.status})`);
@@ -207,11 +354,14 @@ export default function AdminPage() {
         revenue: payload.revenue ?? 0,
         refunded: payload.refunded ?? 0,
         paymentsCount: payload.paymentsCount ?? 0,
+        audience: payload.audience,
       });
-    } catch {
-      // best-effort
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        toast({ title: "Не удалось загрузить отчёт", description: err instanceof Error ? err.message : "Ошибка загрузки" });
+      }
     } finally {
-      setFinanceLoading(false);
+      if (!controller.signal.aborted) setFinanceLoading(false);
     }
   };
 
@@ -236,6 +386,7 @@ export default function AdminPage() {
       fetchMetrics();
       fetchFinance(financePeriod, customFrom, customTo);
     }
+    return () => financeRequest.current?.abort();
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isLoggedIn]);
 
@@ -250,7 +401,8 @@ export default function AdminPage() {
 
   const handlePeriodChange = (p: FinancePeriod) => {
     setFinancePeriod(p);
-    if (p !== "custom") fetchFinance(p, customFrom, customTo);
+    if (p === "custom") clearFinance();
+    else fetchFinance(p, customFrom, customTo);
   };
 
   const fetchUser = async () => {
@@ -466,7 +618,7 @@ export default function AdminPage() {
 
         <div className="rounded-xl border border-border bg-card p-4 space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
-            <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Доходы</p>
+            <p className="text-xs font-medium text-muted-foreground uppercase tracking-wide">Доходы и активность</p>
             <div className="flex gap-1 flex-wrap">
               {(["today", "7d", "30d", "all", "custom"] as FinancePeriod[]).map((p) => (
                 <button
@@ -488,7 +640,7 @@ export default function AdminPage() {
                 <input
                   type="date"
                   value={customFrom}
-                  onChange={(e) => setCustomFrom(e.target.value)}
+                  onChange={(e) => { clearFinance(); setCustomFrom(e.target.value); }}
                   className="bg-background border border-border rounded-lg px-2 py-1 text-sm outline-none focus:border-primary/50"
                 />
               </div>
@@ -497,7 +649,7 @@ export default function AdminPage() {
                 <input
                   type="date"
                   value={customTo}
-                  onChange={(e) => setCustomTo(e.target.value)}
+                  onChange={(e) => { clearFinance(); setCustomTo(e.target.value); }}
                   className="bg-background border border-border rounded-lg px-2 py-1 text-sm outline-none focus:border-primary/50"
                 />
               </div>
@@ -514,39 +666,10 @@ export default function AdminPage() {
 
           {financeLoading ? (
             <p className="text-sm text-muted-foreground">Загрузка...</p>
-          ) : finance ? (() => {
-            const profit = finance.revenue - finance.refunded;
-            return (
-              <div className="space-y-3">
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                  <div className="rounded-lg bg-background border border-border px-3 py-2">
-                    <p className="text-xs text-muted-foreground">Доход (без возвратов)</p>
-                    <p className="text-lg font-semibold text-green-400">{fmtRub(finance.revenue)}</p>
-                    <p className="text-xs text-muted-foreground">{finance.paymentsCount} платежей</p>
-                  </div>
-                  <div className="rounded-lg bg-background border border-border px-3 py-2">
-                    <p className="text-xs text-muted-foreground">Возвраты</p>
-                    <p className="text-lg font-semibold text-destructive">{fmtRub(finance.refunded)}</p>
-                  </div>
-                  <div className="rounded-lg bg-background border border-border px-3 py-2">
-                    <p className="text-xs text-muted-foreground">Чистая прибыль</p>
-                    <p className={`text-lg font-semibold ${profit >= 0 ? "text-green-400" : "text-destructive"}`}>
-                      {fmtRub(profit)}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="rounded-lg bg-amber-500/5 border border-amber-500/20 px-3 py-2.5 space-y-1">
-                  <p className="text-xs font-medium text-amber-400">AI расходы — не отслеживаются</p>
-                  <p className="text-xs text-muted-foreground">
-                    Маржа и реальная прибыль будут доступны после подключения учёта токенов Anthropic.
-                    Для этого нужно добавить колонки <code className="text-xs bg-white/10 px-1 rounded">input_tokens</code> и <code className="text-xs bg-white/10 px-1 rounded">output_tokens</code> в таблицу <code className="text-xs bg-white/10 px-1 rounded">messages</code> и сохранять <code className="text-xs bg-white/10 px-1 rounded">response.usage</code> после каждого вызова API.
-                  </p>
-                </div>
-              </div>
-            );
-          })() : null}
+          ) : finance && isLoggedIn ? <AudienceReport finance={finance} /> : null}
         </div>
+
+        {isLoggedIn && finance && <ProductEconomics />}
 
         <div className="rounded-xl border border-border bg-card p-4 space-y-3">
           <div className="flex items-center justify-between gap-2">
@@ -637,13 +760,46 @@ export default function AdminPage() {
                 <div className="rounded-lg bg-background border border-border px-3 py-2">
                   <p className="text-xs text-muted-foreground">Активных гостей</p>
                   <p className="text-lg font-semibold">{metrics.activeGuests.toLocaleString("ru-RU")}</p>
-                  <p className="text-xs text-muted-foreground">пользовались чатом без регистрации</p>
+                  <p className="text-xs text-muted-foreground">без анкеты, счётчик запросов больше нуля</p>
                 </div>
                 <div className="rounded-lg bg-background border border-border px-3 py-2">
                   <p className="text-xs text-muted-foreground">Пустых сессий</p>
                   <p className="text-lg font-semibold text-muted-foreground">{metrics.emptySessions.toLocaleString("ru-RU")}</p>
-                  <p className="text-xs text-muted-foreground">зашли, ничего не сделали</p>
+                  <p className="text-xs text-muted-foreground">без анкеты, счётчик запросов равен нулю</p>
                 </div>
+              </div>
+
+              <div className="rounded-lg bg-background border border-border px-3 py-2.5 space-y-3">
+                <div>
+                  <p className="text-xs font-medium">Приближённая воронка до сохранённого ответа</p>
+                  <p className="text-xs text-muted-foreground mt-1">
+                    Считается по уже хранимым профилям и сообщениям. Это не события экрана и не доказательство, что ответ увидели.
+                  </p>
+                </div>
+                {[metrics.activationFunnel7d, metrics.activationFunnelAll].map((funnel) => (
+                  <div key={funnel.periodDays ?? "all"} className="space-y-2">
+                    <p className="text-xs text-muted-foreground">
+                      {funnel.periodDays ? `Новые профили за ${funnel.periodDays} дней` : "Новые профили за всё время"}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <FunnelStep label="профили" value={funnel.newProfiles} />
+                      <span className="text-muted-foreground">→</span>
+                      <FunnelStep label="согласие" value={funnel.withConsent} />
+                      <span className="text-muted-foreground">→</span>
+                      <FunnelStep label="анкета" value={funnel.onboardingDone} />
+                      <span className="text-muted-foreground">→</span>
+                      <FunnelStep label="вопрос" value={funnel.firstQuestion} />
+                      <span className="text-muted-foreground">→</span>
+                      <FunnelStep label="ответ в базе" value={funnel.savedAnswer} />
+                    </div>
+                  </div>
+                ))}
+                <ul className="text-xs text-muted-foreground space-y-1 list-disc pl-4">
+                  <li>GET /me создаёт профиль ещё до просмотра экрана, поэтому первый шаг — не «первое открытие».</li>
+                  <li>Сохранённый ответ ассистента не равен увиденному ответу во вкладке.</li>
+                  <li>Источник рекламы сейчас не хранится, поэтому когорту по каналу посчитать нельзя.</li>
+                  <li>Тестовые сессии, админы и профили Тёти исключены. Имя, дата рождения, город и текст вопроса в расчёт не входят.</li>
+                </ul>
               </div>
 
               {/* Onboarding → Registration conversion */}
@@ -670,6 +826,9 @@ export default function AdminPage() {
               </div>
 
               {/* DAU / WAU */}
+              <p className="text-xs text-muted-foreground">
+                DAU и WAU ниже — прежние показатели зарегистрированных по сообщениям любой роли, включая ответы бота. Они не равны активности по сообщениям пользователей выше.
+              </p>
               <div className="grid grid-cols-2 gap-3">
                 <div className="rounded-lg bg-background border border-border px-3 py-2">
                   <p className="text-xs text-muted-foreground">DAU (сегодня)</p>
@@ -690,7 +849,7 @@ export default function AdminPage() {
               {metrics.testSessions > 0 && (
                 <div className="rounded-lg bg-amber-500/5 border border-amber-500/20 px-3 py-2">
                   <p className="text-xs text-amber-400">
-                    {metrics.testSessions.toLocaleString("ru-RU")} тестовых сессий помечено флагом <code className="bg-white/10 px-1 rounded">is_test</code> — исключены из всех метрик
+                    {metrics.testSessions.toLocaleString("ru-RU")} тестовых сессий помечено флагом <code className="bg-white/10 px-1 rounded">is_test</code> — в отчёте по аудиториям они учтены в группе «Команда и тесты».
                   </p>
                 </div>
               )}

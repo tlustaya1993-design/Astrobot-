@@ -1,11 +1,11 @@
 import { Router, type IRouter } from "express";
-import { db, usersTable } from "@workspace/db";
-import { eq } from "drizzle-orm";
-import { anthropic, resolveClaudeModelId } from "@workspace/integrations-anthropic-ai";
-import {
-  calcNatalChart, calcEphemeris, calcLunarReturn,
-  formatEphemerisForPrompt,
-} from "../../lib/astrology.js";
+import { db, usersTable, messages, conversations } from "@workspace/db";
+import { and, eq, sql } from "drizzle-orm";
+import { resolveClaudeModelId } from "@workspace/integrations-anthropic-ai";
+import { meteredClaudeMessage } from "../../lib/metered-model.js";
+import { recordForecastCacheHit } from "../../lib/model-usage.js";
+import { calcNatalChart, calcEphemeris, SWE_AVAILABLE } from "../../lib/astrology.js";
+import { editionPrompt, parseEdition, signal, skyCalendar } from "../../lib/feed-edition.js";
 
 const router: IRouter = Router();
 
@@ -19,8 +19,26 @@ const dailyForecastAnthropicModel = resolveClaudeModelId(
     "claude-haiku-4-5",
 );
 
-// Simple in-memory cache: sessionId → { date, text, moonPhase }
-const cache = new Map<string, { date: string; text: string; moonPhase: { name: string; emoji: string } }>();
+type Edition = ReturnType<typeof parseEdition> & {
+  date: string; basis: string[]; weekBasis: string[];
+  moonPhase: { name: string; emoji: string };
+};
+const cache = new Map<string, Promise<Edition>>();
+let cacheDay = "";
+
+// Derive calendar days from existing questions, never from visits or AI messages.
+router.get("/feed-days", async (req, res) => {
+  const sessionId = (req as typeof req & { sessionId?: string }).sessionId;
+  if (!sessionId) { res.sendStatus(401); return; }
+  const days = await db.selectDistinct({
+    day: sql<string>`to_char(${messages.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD')`,
+  }).from(messages).innerJoin(conversations, eq(messages.conversationId, conversations.id))
+    .where(and(eq(conversations.sessionId, sessionId), eq(messages.role, "user")));
+  res.set("Cache-Control", "private, no-store").json({
+    chatDates: days.map(row => row.day),
+    calendar: SWE_AVAILABLE ? skyCalendar(new Date().toISOString().slice(0, 10)) : {},
+  });
+});
 
 router.get("/daily-forecast", async (req, res) => {
   const sessionId = (req as typeof req & { sessionId?: string }).sessionId;
@@ -28,12 +46,11 @@ router.get("/daily-forecast", async (req, res) => {
 
   const today = new Date().toISOString().slice(0, 10);
 
-  // Serve from cache if same day
-  const cached = cache.get(sessionId);
-  if (cached && cached.date === today) {
-    return res.json(cached);
+  res.set("Cache-Control", "private, no-store");
+  if (today !== cacheDay) {
+    cache.clear();
+    cacheDay = today;
   }
-
   try {
     const [user] = await db
       .select()
@@ -42,81 +59,55 @@ router.get("/daily-forecast", async (req, res) => {
       .limit(1);
 
     if (!user?.birthDate) {
-      return res.json({
+      res.json({
         date: today,
         text: "Укажи дату рождения в профиле — и я буду каждый день готовить для тебя персональный астрологический прогноз.",
         moonPhase: { name: "", emoji: "🌙" },
       });
+      return;
     }
 
-    const lat = user.birthLat ? Number(user.birthLat) : null;
-    const lon = user.birthLng ? Number(user.birthLng) : null;
-
-    const natalChart = calcNatalChart(user.birthDate, user.birthTime || null, lat, lon);
+    const key = JSON.stringify([sessionId, user.birthDate, user.birthTime, user.birthTimeUnknown, user.birthLat, user.birthLng]);
+    const cached = cache.get(key);
+    if (cached) {
+      const edition = await cached;
+      void recordForecastCacheHit();
+      res.json(edition);
+      return;
+    }
+    const natalChart = calcNatalChart(user.birthDate, user.birthTime || null, user.birthLat, user.birthLng);
     const ephem = calcEphemeris(natalChart);
-
-    // Pick top 5 transit aspects (already sorted by importance in calcEphemeris)
-    const topTransits = (ephem.transitAspects || []).slice(0, 5);
-
-    // Lunar return info
-    let lunarReturnLine = "";
-    try {
-      const natalMoon = natalChart.planets.find(p => p.planet === "Луна");
-      if (natalMoon) {
-        const lr = calcLunarReturn(natalMoon.longitude, new Date());
-        const daysUntil = Math.round((new Date(lr.date).getTime() - Date.now()) / 86400000);
-        if (daysUntil <= 3) {
-          lunarReturnLine = `\nЛунное возвращение наступает через ${daysUntil} ${daysUntil === 1 ? "день" : daysUntil < 5 ? "дня" : "дней"} (${lr.date}). Это мощный момент для намерений.`;
-        }
-      }
-    } catch { /* skip */ }
-
-    const ephemText = formatEphemerisForPrompt(ephem, natalChart);
-
-    const prompt = `Ты — АстроБот (AstroBot), персональный астрологический ассистент этого приложения. Напиши ПЕРСОНАЛЬНЫЙ прогноз на сегодня (${today}) для человека.
-
-Натальные данные:
-- Солнце: ${natalChart.sunSign}
-- Луна: ${natalChart.moonSign}
-- Асцендент: ${natalChart.ascendant ?? "не указан"}
-
-${ephemText}
-${lunarReturnLine}
-
-Правила прогноза:
-1. Ровно 3 предложения — не больше, не меньше
-2. Каждое предложение — одна конкретная тема дня (настроение / действие / совет)
-3. Упоминай астро-термины (транзит Сатурна, Луна без курса и т.д.) но СРАЗУ объясняй их смысл простыми словами в скобках или через тире
-4. Тон: тёплый, конкретный, жизненный — как подруга-астролог, а не как учебник
-5. НЕ начинай с «Сегодня» — найди другое вступление
-6. Пиши на русском
-
-Только 3 предложения, ничего лишнего.`;
-
-    const response = await anthropic.messages.create({
+    const unknown = Boolean(user.birthTimeUnknown || !user.birthTime);
+    const basis = [`Натальное Солнце: ${natalChart.sunSign}`, signal(ephem, unknown) ?? "Без выделенного аспекта"];
+    const weekBasis: string[] = [];
+    for (let i = 0; i < 7; i++) {
+      const day = i ? calcEphemeris(natalChart, new Date(Date.parse(today) + i * 86400000 + 43200000)) : ephem;
+      const aspect = signal(day, unknown);
+      if (aspect) weekBasis.push(`${day.date}: ${aspect}`);
+    }
+    // One generation for both views and optional reactions. No diary data leaves the device.
+    const task = meteredClaudeMessage("daily_forecast", {
       model: dailyForecastAnthropicModel,
-      max_tokens: 300,
+      max_tokens: 550,
       temperature: 0.7,
-      messages: [{ role: "user", content: prompt }],
+      messages: [{ role: "user", content: editionPrompt(today, basis, weekBasis) }],
+    }).then(response => {
+      const raw = response.content.map(block => block.type === "text" ? block.text : "").join("\n");
+      const parsed = parseEdition(raw);
+      return {
+        ...parsed,
+        date: today, basis, weekBasis,
+        moonPhase: { name: ephem.moonPhase?.name ?? "", emoji: ephem.moonPhase?.emoji ?? "🌙" },
+      };
     });
-
-    const text = (response.content[0] as { type: string; text: string }).text?.trim() || "";
-
-    const mp = ephem.moonPhase;
-    const result = {
-      date: today,
-      text,
-      moonPhase: {
-        name: mp?.name ?? "",
-        emoji: mp?.emoji ?? "🌙",
-      },
-    };
-
-    cache.set(sessionId, result);
-    res.json(result);
-
-  } catch (err) {
-    console.error("daily-forecast error:", err);
+    cache.set(key, task);
+    try {
+      res.json(await task);
+    } catch (error) {
+      if (cache.get(key) === task) cache.delete(key);
+      throw error;
+    }
+  } catch {
     res.status(500).json({ error: "Не удалось получить прогноз" });
   }
 });

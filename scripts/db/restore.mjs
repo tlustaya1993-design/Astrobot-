@@ -71,12 +71,12 @@ async function main() {
           session_id, email, password_hash, name, birth_date, birth_time, birth_time_unknown,
           birth_place, birth_lat, birth_lng, avatar_json, gender, language, onboarding_done,
           tone_preferred_depth, tone_preferred_style, tone_emotional_sensitivity, tone_familiarity_level,
-          requests_balance, requests_used, is_test, created_at, updated_at
+          requests_balance, requests_used, is_test, created_at, updated_at, free_requests_limit
         ) VALUES (
           $1,$2,$3,$4,$5,$6,COALESCE($7,false),
           $8,$9,$10,$11,$12,COALESCE($13,'ru'),COALESCE($14,false),
           $15,$16,$17,$18,
-          COALESCE($19,0),COALESCE($20,0),COALESCE($21,false),COALESCE($22,NOW()),COALESCE($23,NOW())
+          COALESCE($19,0),COALESCE($20,0),COALESCE($21,false),COALESCE($22,NOW()),COALESCE($23,NOW()),$24
         )
         ON CONFLICT (session_id) DO UPDATE SET
           email = COALESCE(EXCLUDED.email, users.email),
@@ -125,6 +125,7 @@ async function main() {
           row.is_test,
           row.created_at,
           row.updated_at,
+          row.free_requests_limit ?? null, // Keep legacy quotas on old backups; don't replace on conflict.
         ],
       );
     }

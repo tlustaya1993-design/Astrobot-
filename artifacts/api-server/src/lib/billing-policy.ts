@@ -41,9 +41,25 @@ export function isUnlimitedEmail(email: string | null | undefined): boolean {
 
 export const isUnlimitedUser = isUnlimitedEmail;
 
-export function getRemainingFreeRequests(requestsUsed: number): number {
+export function getRemainingFreeRequests(requestsUsed: number, limit?: number | null): number {
   const used = coerceNonNegInt(requestsUsed);
-  return Math.max(0, FREE_REQUESTS_LIMIT - used);
+  return Math.max(0, (limit ?? FREE_REQUESTS_LIMIT) - used);
+}
+
+/** NULL = configured legacy/Tetia quota; never infer the cohort from mutable profile fields. */
+export function getQuotaSummary(user: {
+  freeRequestsLimit: number | null;
+  requestsUsed: number;
+  requestsBalance: number;
+  email: string | null;
+}) {
+  const freeLimit = user.freeRequestsLimit ?? FREE_REQUESTS_LIMIT;
+  const freeRemaining = getRemainingFreeRequests(user.requestsUsed, freeLimit);
+  const isUnlimited = isUnlimitedEmail(user.email);
+  const remaining = isUnlimited
+    ? Number.MAX_SAFE_INTEGER
+    : freeRemaining + coerceNonNegInt(user.requestsBalance);
+  return { freeLimit, freeRemaining, isUnlimited, remaining };
 }
 
 export function canAffordRequest(
@@ -51,26 +67,21 @@ export function canAffordRequest(
   requestsBalance: number,
   requestCost: number,
   email: string | null | undefined,
+  limit?: number | null,
 ): boolean {
-  if (requestCost <= 0) return true;
-  if (isUnlimitedEmail(email)) return true;
-
-  const used = coerceNonNegInt(requestsUsed);
   const balance = coerceNonNegInt(requestsBalance);
-  const freeRemaining = getRemainingFreeRequests(used);
-  const paidUnitsNeeded = Math.max(0, requestCost - freeRemaining);
-  return balance >= paidUnitsNeeded;
+  return balance >= getPaidUnitsForCharge(requestsUsed, requestCost, email, limit);
 }
 
 export function getPaidUnitsForCharge(
   requestsUsed: number,
   requestCost: number,
   email: string | null | undefined,
+  limit?: number | null,
 ): number {
   if (requestCost <= 0) return 0;
   if (isUnlimitedEmail(email)) return 0;
-  const used = coerceNonNegInt(requestsUsed);
-  const freeRemaining = getRemainingFreeRequests(used);
+  const freeRemaining = getRemainingFreeRequests(requestsUsed, limit);
   return Math.max(0, requestCost - freeRemaining);
 }
 
@@ -82,11 +93,12 @@ export function getBalanceAfterCharge(
   requestsBalance: number,
   requestCost: number,
   email: string | null | undefined,
+  limit?: number | null,
 ): number {
   if (requestCost <= 0) return coerceNonNegInt(requestsBalance);
   if (isUnlimitedEmail(email)) return coerceNonNegInt(requestsBalance);
 
   const balance = coerceNonNegInt(requestsBalance);
-  const paidUnitsNeeded = getPaidUnitsForCharge(requestsUsed, requestCost, email);
+  const paidUnitsNeeded = getPaidUnitsForCharge(requestsUsed, requestCost, email, limit);
   return Math.max(0, balance - paidUnitsNeeded);
 }

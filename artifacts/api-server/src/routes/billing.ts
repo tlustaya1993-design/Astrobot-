@@ -1,7 +1,7 @@
 import { randomUUID } from "crypto";
 import { Router, type IRouter } from "express";
 import { and, eq, sql } from "drizzle-orm";
-import { db, paymentsTable, usersTable } from "@workspace/db";
+import { db, NEW_WEB_FREE_LIMIT, paymentsTable, usersTable } from "@workspace/db";
 import {
   createYookassaPayment,
   getYookassaPayment,
@@ -10,10 +10,7 @@ import {
   validateYookassaWebhook,
 } from "../lib/yookassa.js";
 import { logger } from "../lib/logger.js";
-import {
-  FREE_REQUESTS_LIMIT,
-  isUnlimitedEmail,
-} from "../lib/billing-policy.js";
+import { getQuotaSummary } from "../lib/billing-policy.js";
 import { isAllowedPaymentReturnUrl } from "../lib/billing-payment-safety.js";
 import { syncYooKassaPaymentFromProvider } from "../lib/billing-credits.js";
 import {
@@ -388,24 +385,23 @@ router.get("/credits", async (req, res) => {
       email: usersTable.email,
       requestsUsed: usersTable.requestsUsed,
       requestsBalance: usersTable.requestsBalance,
+      freeRequestsLimit: usersTable.freeRequestsLimit,
     })
     .from(usersTable)
     .where(eq(usersTable.sessionId, sessionId))
     .limit(1);
 
-  const used = user?.requestsUsed ?? 0;
-  const balance = user?.requestsBalance ?? 0;
-  const freeRemaining = Math.max(0, FREE_REQUESTS_LIMIT - used);
-  const isUnlimited = isUnlimitedEmail(user?.email);
-  const remaining = isUnlimited ? Number.MAX_SAFE_INTEGER : freeRemaining + Math.max(0, balance);
-
+  // A missing profile will be created as a web user. A stored NULL is legacy.
+  const profile = user ?? {
+    email: null,
+    requestsUsed: 0,
+    requestsBalance: 0,
+    freeRequestsLimit: NEW_WEB_FREE_LIMIT,
+  };
   res.json({
-    used,
-    balance,
-    freeRemaining,
-    remaining,
-    isUnlimited,
-    freeLimit: FREE_REQUESTS_LIMIT,
+    used: profile.requestsUsed,
+    balance: profile.requestsBalance,
+    ...getQuotaSummary(profile),
   });
 });
 

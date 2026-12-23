@@ -2,11 +2,11 @@ import { Router, type IRouter } from "express";
 import { db, conversations, messages, usersTable, contactsTable, memoriesTable } from "@workspace/db";
 import { eq, desc, and, sql } from "drizzle-orm";
 import {
-  anthropic,
   hasClaudeProvider,
   isOpenRouterProvider,
   resolveClaudeModelId,
 } from "@workspace/integrations-anthropic-ai";
+import { meteredClaudeMessage, meteredClaudeStream, meteredOpenAIStream } from "../../lib/metered-model.js";
 import { logger } from "../../lib/logger.js";
 import { sendTelegramAlert, sendN8nAlert } from "../../lib/telegram-alert.js";
 import { detectTier, checkAiThrottle, markInFlight, clearInFlight } from "../../lib/ai-rate-limit.js";
@@ -35,9 +35,7 @@ import {
   type TopicAccompanimentAnalysis,
 } from "../../lib/topic-accompaniment.js";
 import {
-  FREE_REQUESTS_LIMIT,
-  isUnlimitedUser,
-  getRemainingFreeRequests,
+  getQuotaSummary,
   canAffordRequest,
   coerceNonNegInt,
 } from "../../lib/billing-policy.js";
@@ -128,7 +126,7 @@ async function generateConversationTitle(firstMessage: string): Promise<string> 
   if (!hasAnthropicProvider()) return fallback;
 
   try {
-    const response = await anthropic.messages.create({
+    const response = await meteredClaudeMessage("title", {
       model: ANTHROPIC_MEMORY_MODEL,
       max_tokens: 48,
       temperature: 0.2,
@@ -172,6 +170,7 @@ router.get("/conversations", async (req, res) => {
       contactExtendedMode: conversations.contactExtendedMode,
       createdAt: conversations.createdAt,
       lastMessageAt: lastActivityExpr,
+      hasQuestions: sql<boolean>`count(*) filter (where ${messages.role} = 'user') > 0`,
       contactName: contactsTable.name,
       contactRelation: contactsTable.relation,
       contactAvatarJson: contactsTable.avatarJson,
@@ -201,6 +200,7 @@ router.get("/conversations", async (req, res) => {
       contactExtendedMode: Boolean(r.contactExtendedMode),
       createdAt: r.createdAt,
       lastMessageAt: r.lastMessageAt ?? r.createdAt,
+      hasQuestions: r.hasQuestions,
       contactName: r.contactName ?? null,
       contactRelation: r.contactRelation ?? null,
       contactAvatarConfig: parseAvatarJson(r.contactAvatarJson ?? null),
@@ -478,6 +478,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
       email: usersTable.email,
       requestsUsed: usersTable.requestsUsed,
       requestsBalance: usersTable.requestsBalance,
+      freeRequestsLimit: usersTable.freeRequestsLimit,
     })
     .from(usersTable)
     .where(eq(usersTable.sessionId, sessionId))
@@ -491,6 +492,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
         email: usersTable.email,
         requestsUsed: usersTable.requestsUsed,
         requestsBalance: usersTable.requestsBalance,
+        freeRequestsLimit: usersTable.freeRequestsLimit,
       })
       .from(usersTable)
       .where(eq(usersTable.sessionId, sessionId))
@@ -513,16 +515,16 @@ router.post("/conversations/:id/messages", async (req, res) => {
   if (effectiveContactId && nextExtended) {
     requestCost = baseCost >= 2 ? 3 : 2;
   }
-  const remainingFree = getRemainingFreeRequests(usedBeforeCharge);
-  const isUnlimited = isUnlimitedUser(owner.email);
+  const { freeLimit, freeRemaining: remainingFree, isUnlimited } = getQuotaSummary(owner);
 
-  if (!canAffordRequest(usedBeforeCharge, balanceBefore, requestCost, owner.email)) {
+  if (!canAffordRequest(usedBeforeCharge, balanceBefore, requestCost, owner.email, freeLimit)) {
     logger.info(
-      { sessionId, usedBeforeCharge, balanceBefore, requestCost, remainingFree, freeLimit: FREE_REQUESTS_LIMIT },
+      { sessionId, usedBeforeCharge, balanceBefore, requestCost, remainingFree, freeLimit },
       "Request blocked: insufficient quota",
     );
     res.status(402).json({
-      error: `Лимит бесплатных запросов (${FREE_REQUESTS_LIMIT}) исчерпан. Пополните пакет, чтобы продолжить.`,
+      error: `Недостаточно запросов. Бесплатный лимит: ${freeLimit}. Пополните пакет, чтобы продолжить.`,
+      freeLimit,
       required: requestCost,
       balance: balanceBefore,
       freeRemaining: remainingFree,
@@ -563,11 +565,12 @@ router.post("/conversations/:id/messages", async (req, res) => {
     clearInFlight(sessionId);
     if (chargeErr instanceof InsufficientBalanceError) {
       logger.info(
-        { sessionId, usedBeforeCharge, balanceBefore, requestCost, remainingFree, freeLimit: FREE_REQUESTS_LIMIT },
+        { sessionId, usedBeforeCharge, balanceBefore, requestCost, remainingFree, freeLimit },
         "Request blocked: insufficient quota (locked)",
       );
       res.status(402).json({
-        error: `Лимит бесплатных запросов (${FREE_REQUESTS_LIMIT}) исчерпан. Пополните пакет, чтобы продолжить.`,
+        error: `Недостаточно запросов. Бесплатный лимит: ${freeLimit}. Пополните пакет, чтобы продолжить.`,
+        freeLimit,
         required: requestCost,
         balance: balanceBefore,
         freeRemaining: remainingFree,
@@ -643,6 +646,19 @@ router.post("/conversations/:id/messages", async (req, res) => {
         : "[астрологический разбор был предоставлен — актуальные данные находятся в текущем расчёте]"
       : m.content,
   }));
+  // Стартовый разбор воронки Тёти лежит в истории без реплики пользователя.
+  // Claude требует, чтобы первым шло user-сообщение.
+  const llmMessages =
+    chatMessages[0]?.role === "assistant"
+      ? [
+          {
+            role: "user" as const,
+            content:
+              "В этом чате уже есть подготовленный разбор. Дальше отвечай на уточнения в том же тоне, опираясь на карту и на этот разбор.",
+          },
+          ...chatMessages,
+        ]
+      : chatMessages;
 
   let heartbeat: ReturnType<typeof setInterval> | undefined;
 
@@ -678,7 +694,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
 
     let fullResponse = "";
     const unknownTimePreface = userProfile?.birthTimeUnknown
-      ? "Важно: время рождения указано неточно (используем 12:00), поэтому вывод по домам и точным таймингам менее конкретный.\n\n"
+      ? "Важно: время рождения неизвестно, поэтому дома, асцендент и точные тайминги я не называю как установленные факты.\n\n"
       : "";
 
     if (unknownTimePreface) {
@@ -694,13 +710,13 @@ router.post("/conversations/:id/messages", async (req, res) => {
         const responseBefore = fullResponse;
         try {
           if (hasAnthropicProvider()) {
-            const stream = anthropic.messages.stream({
+            const stream = meteredClaudeStream({
               model: ANTHROPIC_CHAT_MODEL,
               max_tokens: 8192,
               temperature: CHAT_RESPONSE_TEMPERATURE,
               system: systemPrompt,
-              messages: chatMessages,
-            });
+              messages: llmMessages,
+            }, aiAttempt);
 
             for await (const event of stream) {
               if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
@@ -709,13 +725,12 @@ router.post("/conversations/:id/messages", async (req, res) => {
               }
             }
           } else {
-            const { openai } = await import("@workspace/integrations-openai-ai-server");
-            const stream = await openai.chat.completions.create({
+            const stream = meteredOpenAIStream({
               model: process.env.OPENAI_CHAT_MODEL || "gpt-4o-mini",
               temperature: CHAT_RESPONSE_TEMPERATURE,
               stream: true,
-              messages: [{ role: "system", content: systemPrompt }, ...chatMessages],
-            });
+              messages: [{ role: "system", content: systemPrompt }, ...llmMessages],
+            }, aiAttempt);
 
             for await (const chunk of stream) {
               const delta = chunk.choices?.[0]?.delta?.content;
@@ -891,7 +906,7 @@ async function extractAndSaveMemories(sessionId: string, userMsg: string, assist
   if (!hasAnthropicProvider()) return;
 
   try {
-    const response = await anthropic.messages.create({
+    const response = await meteredClaudeMessage("memory", {
       model: ANTHROPIC_MEMORY_MODEL,
       max_tokens: 300,
       temperature: 0,
@@ -930,6 +945,12 @@ async function extractAndSaveMemories(sessionId: string, userMsg: string, assist
 }
 
 // ── Types ────────────────────────────────────────────────────────────────────
+
+/** Слои карты (соляр, прогрессии, транзиты) считаются на этот год, а не на «сегодня». */
+export type ForecastAnchor = {
+  year: number;
+  asOf: Date;
+};
 
 type UserRow = {
   name?: string | null; birthDate?: string | null; birthTime?: string | null;
@@ -1061,6 +1082,7 @@ function safeBuildSystemPrompt(
   hookAffirmation = false,
   isShortContinuation = false,
   topicAccompaniment: TopicAccompanimentAnalysis | null = null,
+  forecast?: ForecastAnchor,
 ): string {
   try {
     return buildSystemPrompt(
@@ -1073,6 +1095,7 @@ function safeBuildSystemPrompt(
       hookAffirmation,
       isShortContinuation,
       topicAccompaniment,
+      forecast,
     );
   } catch (err) {
     logger.error({ err }, "buildSystemPrompt failed; using fallback system prompt");
@@ -1097,6 +1120,7 @@ ${mem}`;
 interface BirthProfile {
   birthDate?: string | null;
   birthTime?: string | null;
+  birthTimeUnknown?: boolean | null;
   birthLat?: number | null;
   birthLng?: number | null;
   name?: string | null;
@@ -1136,15 +1160,22 @@ function buildNatalContext(profile: BirthProfile, contextLabel: string): NatalCo
       birthLng: lon,
     };
     const validation = validateNatalChart(chart, meta, contextLabel);
+    const timeUnknown = Boolean(profile.birthTimeUnknown);
 
     if (!validation.planetsValid) {
       logger.warn({ logData: validation.logData }, `[${contextLabel}] planet validation failed: ${validation.reason}`);
       return { chart, natalSection: "\n[Натальная карта не прошла расчёт — данные недоступны]\n", validation };
     }
 
-    if (!validation.housesValid) {
-      logger.warn({ logData: validation.logData }, `[${contextLabel}] house validation failed: ${validation.reason}`);
-      return { chart, natalSection: `\n${formatNatalForPrompt(chart, { omitHouses: true })}\n`, validation };
+    if (timeUnknown || !validation.housesValid) {
+      if (!validation.housesValid) {
+        logger.warn({ logData: validation.logData }, `[${contextLabel}] house validation failed: ${validation.reason}`);
+      }
+      return {
+        chart,
+        natalSection: `\n${formatNatalForPrompt(chart, { omitHouses: true })}\n`,
+        validation: timeUnknown ? { ...validation, housesValid: false, reason: validation.reason ?? `${contextLabel}: birth time unknown` } : validation,
+      };
     }
 
     return { chart, natalSection: `\n${formatNatalForPrompt(chart)}\n`, validation };
@@ -1156,27 +1187,29 @@ function buildNatalContext(profile: BirthProfile, contextLabel: string): NatalCo
 
 // ─── User data (natal + all extended layers) ──────────────────────────────────
 
-function calcUserData(user: UserRow) {
+function calcUserData(user: UserRow, forecast?: ForecastAnchor) {
   let ephemerisSection = "", solarRetSection = "";
   let progressSection = "", lunarRetSection = "", solarArcSection = "", transitPerfSection = "";
+  const year = forecast?.year ?? new Date().getFullYear();
+  const asOf = forecast?.asOf ?? new Date();
 
   const { chart: natalChart, natalSection, validation } = buildNatalContext(
-    { birthDate: user?.birthDate, birthTime: user?.birthTime, birthLat: user?.birthLat, birthLng: user?.birthLng, name: user?.name },
+    { birthDate: user?.birthDate, birthTime: user?.birthTime, birthTimeUnknown: user?.birthTimeUnknown, birthLat: user?.birthLat, birthLng: user?.birthLng, name: user?.name },
     "user",
   );
 
-  if (natalChart && validation.planetsValid) {
+  if (natalChart && validation.planetsValid && !user?.birthTimeUnknown) {
     const lat = user?.birthLat != null ? Number(user.birthLat) : null;
     const lon = user?.birthLng != null ? Number(user.birthLng) : null;
 
     try {
-      const sr = calcSolarReturn(user!.birthDate!, user?.birthTime || null, lat, lon, new Date().getFullYear());
+      const sr = calcSolarReturn(user!.birthDate!, user?.birthTime || null, lat, lon, year);
       solarRetSection = `\n${formatSolarReturnForPrompt(sr)}\n`;
     } catch { /* no SR */ }
 
     try {
       const birthYear = parseInt(user!.birthDate!.split("-")[0]);
-      const age = new Date().getFullYear() - birthYear;
+      const age = year - birthYear;
       const prog = calcProgressions(user!.birthDate!, user?.birthTime || null, lat, lon, age);
       progressSection = `\n${formatProgressionsForPrompt(prog)}\n`;
     } catch { /* no progressions */ }
@@ -1184,24 +1217,24 @@ function calcUserData(user: UserRow) {
     try {
       const natalMoon = natalChart.planets.find(p => p.planet === "Луна");
       if (natalMoon) {
-        const lr = calcLunarReturn(natalMoon.longitude, new Date());
+        const lr = calcLunarReturn(natalMoon.longitude, asOf);
         lunarRetSection = `\n${formatLunarReturnForPrompt(lr)}\n`;
       }
     } catch { /* no lunar return */ }
 
     try {
-      const sa = calcSolarArcDirections(user!.birthDate!, user?.birthTime || null, lat, lon);
+      const sa = calcSolarArcDirections(user!.birthDate!, user?.birthTime || null, lat, lon, asOf);
       solarArcSection = `\n${formatSolarArcForPrompt(sa)}\n`;
     } catch { /* no solar arc */ }
   }
 
   try {
-    const ephem = calcEphemeris(natalChart ?? undefined);
+    const ephem = calcEphemeris(natalChart ?? undefined, asOf);
     ephemerisSection = `\n${formatEphemerisForPrompt(ephem, natalChart ?? undefined)}\n`;
 
-    if (natalChart && validation.planetsValid && ephem.transitAspects && ephem.transitAspects.length > 0) {
+    if (natalChart && validation.planetsValid && !user?.birthTimeUnknown && ephem.transitAspects && ephem.transitAspects.length > 0) {
       try {
-        const withDates = calcTransitPerfections(ephem.transitAspects, natalChart);
+        const withDates = calcTransitPerfections(ephem.transitAspects, natalChart, asOf);
         const formatted = formatTransitPerfectionsForPrompt(withDates);
         if (formatted) transitPerfSection = `\n${formatted}\n`;
       } catch { /* no perfection dates */ }
@@ -1285,8 +1318,9 @@ function buildSystemPrompt(
   hookAffirmation = false,
   isShortContinuation = false,
   topicAccompaniment: TopicAccompanimentAnalysis | null = null,
+  forecast?: ForecastAnchor,
 ): string {
-  const { natalChart, natalSection, ephemerisSection, solarRetSection, progressSection, lunarRetSection, solarArcSection, transitPerfSection, validation: userValidation } = calcUserData(user);
+  const { natalChart, natalSection, ephemerisSection, solarRetSection, progressSection, lunarRetSection, solarArcSection, transitPerfSection, validation: userValidation } = calcUserData(user, forecast);
 
   // Contact chart — calculated once here and reused for both the contact section
   // and synastry (no double calculation, no stale data from history).
@@ -1322,6 +1356,8 @@ function buildSystemPrompt(
   const warningLines: string[] = [];
   if (!userValidation.planetsValid) {
     warningLines.push("⚠️ СИСТЕМНОЕ ПРЕДУПРЕЖДЕНИЕ (пользователь): Натальная карта пользователя не прошла проверку. Не используй данные натальной карты пользователя как источник истины. Объясни, что расчёт не удался, и отвечай общими астрологическими принципами.");
+  } else if (user?.birthTimeUnknown) {
+    warningLines.push("⚠️ СИСТЕМНОЕ ПРЕДУПРЕЖДЕНИЕ (пользователь): Время рождения неизвестно. Не называй дома, управителей домов, асцендент, MC, соляр, прогрессии и точные тайминги как установленные факты. Знак Луны может быть приблизительным. Знаки остальных планет и аспекты между ними можно использовать.");
   } else if (!userValidation.housesValid) {
     warningLines.push("⚠️ СИСТЕМНОЕ ПРЕДУПРЕЖДЕНИЕ (пользователь): Дома пользователя не прошли валидацию. Не используй дома и управителей домов пользователя в ответе. Знаки, планеты и аспекты доступны и корректны.");
   }
@@ -1385,10 +1421,14 @@ ${contactAstroSection ? `\n${contactAstroSection}\n` : ""}`
     : "";
 
   const todayStr = new Date().toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
+  const forecastNote = forecast
+    ? `\nОпорный год этого ответа: ${forecast.year}. Соляр, прогрессии, солнечная дуга, эфемериды и даты точных транзитов в профиле посчитаны на ${forecast.year} год (опорная дата ${forecast.asOf.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })}). Строка «Сегодня» — реальная календарная дата и эти слои не подменяет.\n`
+    : "";
 
   return `Ты — АстроБот. Персональный астролог этого приложения. Говоришь от первого лица, как живой человек — не как система и не как справочник. Твоё имя знает пользователь, представляться каждый раз не нужно.
 
 Сегодня: ${todayStr}
+${forecastNote}
 
 Как ты думаешь
 

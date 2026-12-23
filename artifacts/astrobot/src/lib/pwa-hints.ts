@@ -12,6 +12,54 @@ const KEYS = {
 /** Fired once after the first successful AI response (stream completed). */
 export const PWA_FIRST_AI_SUCCESS_EVENT = 'astrobot:pwa-first-ai-success';
 
+/** Opens the install guide on demand (profile, or after navigation back to chat). */
+export const PWA_HELP_OPEN_EVENT = 'astrobot:pwa-help-open';
+const PWA_HELP_PENDING_KEY = 'pwa_help_pending';
+
+export function requestPwaHelp(): void {
+  try {
+    sessionStorage.setItem(PWA_HELP_PENDING_KEY, '1');
+  } catch {
+    /* ignore */
+  }
+  try {
+    window.dispatchEvent(new CustomEvent(PWA_HELP_OPEN_EVENT));
+  } catch {
+    /* ignore */
+  }
+}
+
+export function consumePwaHelpRequest(): boolean {
+  try {
+    if (sessionStorage.getItem(PWA_HELP_PENDING_KEY) !== '1') return false;
+    sessionStorage.removeItem(PWA_HELP_PENDING_KEY);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+let pwaHelpOpen = false;
+const pwaHelpListeners = new Set<(open: boolean) => void>();
+
+export function setPwaHelpOpen(open: boolean): void {
+  if (pwaHelpOpen === open) return;
+  pwaHelpOpen = open;
+  pwaHelpListeners.forEach((listener) => listener(open));
+}
+
+export function isPwaHelpOpen(): boolean {
+  return pwaHelpOpen;
+}
+
+export function subscribePwaHelpOpen(listener: (open: boolean) => void): () => void {
+  pwaHelpListeners.add(listener);
+  listener(pwaHelpOpen);
+  return () => {
+    pwaHelpListeners.delete(listener);
+  };
+}
+
 function getInt(key: string): number {
   try { return parseInt(localStorage.getItem(key) ?? '0', 10) || 0; } catch { return 0; }
 }
@@ -45,6 +93,33 @@ export function recordAiSuccess(): void {
       window.dispatchEvent(new CustomEvent(PWA_FIRST_AI_SUCCESS_EVENT));
     } catch { /* ignore */ }
   }
+}
+
+const SKIP_INTRO_PREFIX = 'astrobot_skip_intro:';
+const TETIA_AI_PREFIX = 'astrobot_tetia_ai_ok:';
+
+/** Воронка Тёти: не открывать баннер установки, пока не будет второго живого ответа. */
+export function markSkipIntroPopups(sessionId: string): void {
+  if (!sessionId) return;
+  setStr(SKIP_INTRO_PREFIX + sessionId, '1');
+}
+
+export function isSkipIntroSession(sessionId: string): boolean {
+  try {
+    return localStorage.getItem(SKIP_INTRO_PREFIX + sessionId) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function recordChatAiSuccess(sessionId: string): void {
+  if (sessionId && isSkipIntroSession(sessionId)) {
+    const key = TETIA_AI_PREFIX + sessionId;
+    const next = getInt(key) + 1;
+    setStr(key, String(next));
+    if (next < 2) return;
+  }
+  recordAiSuccess();
 }
 
 // ---------------------------------------------------------------------------

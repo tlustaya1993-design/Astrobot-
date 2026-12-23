@@ -9,6 +9,7 @@ import { getAuthHeaders } from '@/lib/session';
 import { Input } from '@/components/ui/input';
 import { isPlausibleReceiptEmail, resolveReceiptEmailForPayment } from '@/lib/receipt-email';
 import { ConsentCheckboxText, hasStoredConsent, recordConsent } from '@/components/legal/ConsentCheckbox';
+import { paymentReturnPath, readPaymentDraft } from '@/lib/payment-draft';
 
 const RECEIPT_EMAIL_STORAGE_KEY = 'astrobot_paywall_receipt_email';
 
@@ -112,7 +113,8 @@ export default function PaywallSheet({ open, onClose, reason }: PaywallSheetProp
           return;
         }
       }
-      const returnUrl = `${window.location.origin}/chat?payment=success`;
+      const draft = readPaymentDraft();
+      const returnUrl = `${window.location.origin}${paymentReturnPath(draft?.conversationId)}`;
       try {
         localStorage.setItem(RECEIPT_EMAIL_STORAGE_KEY, receiptEmailForPay);
       } catch {

@@ -32,6 +32,7 @@ const RECONCILE_SESSION_KEY = 'ab_rec_v1';
 /** Тихая проверка незачисленных платежей при старте приложения.
  *  Срабатывает один раз за браузерную сессию. */
 function SilentReconcile() {
+  const isPaymentReturn = new URLSearchParams(window.location.search).get('payment') === 'success';
   useEffect(() => {
     try {
       if (sessionStorage.getItem(RECONCILE_SESSION_KEY) === '1') return;
@@ -39,6 +40,8 @@ function SilentReconcile() {
     } catch {
       return;
     }
+    // Chat owns the explicit return, including the pending/credited message.
+    if (isPaymentReturn) return;
     fetch('/api/billing/payments/reconcile', {
       method: 'POST',
       headers: getAuthHeaders(),
@@ -53,7 +56,7 @@ function SilentReconcile() {
         }
       })
       .catch(() => {});
-  }, []);
+  }, [isPaymentReturn]);
   return null;
 }
 
@@ -137,4 +140,10 @@ function App() {
   );
 }
 
-export default App;
+const Preview = import.meta.env.DEV && window.location.pathname === `${import.meta.env.BASE_URL}preview/week`
+  ? React.lazy(() => import('@/pages/FeedPreview'))
+  : null;
+
+export default function Root() {
+  return Preview ? <React.Suspense fallback={null}><Preview /></React.Suspense> : <App />;
+}

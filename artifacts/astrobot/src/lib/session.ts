@@ -1,4 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
+import { markSkipIntroPopups } from '@/lib/pwa-hints';
 
 const SESSION_KEY = 'astrobot_session_id';
 const TOKEN_KEY = 'astrobot_jwt';
@@ -38,11 +39,45 @@ function storageRemove(key: string): void {
   }
 }
 
+function decodeJwtPayload(token: string): Record<string, unknown> | null {
+  try {
+    const part = token.split('.')[1];
+    if (!part) return null;
+    const padded = part.replace(/-/g, '+').replace(/_/g, '/');
+    const json = decodeURIComponent(
+      atob(padded)
+        .split('')
+        .map((c) => `%${c.charCodeAt(0).toString(16).padStart(2, '0')}`)
+        .join(''),
+    );
+    const payload = JSON.parse(json) as unknown;
+    return payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
 // Run synchronously at module load — before any React component mounts or
 // makes API calls — so the x-is-test header is present from the very first request.
 try {
-  if (new URLSearchParams(window.location.search).get('test') === 'true') {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('test') === 'true') {
     storageSet(IS_TEST_KEY, 'true');
+  }
+  const token = params.get('token');
+  if (token && token.split('.').length === 3) {
+    const payload = decodeJwtPayload(token);
+    const sessionId = typeof payload?.sessionId === 'string' ? payload.sessionId : '';
+    if (payload?.purpose === 'tetia' && sessionId) {
+      storageSet(TOKEN_KEY, token);
+      storageSet(SESSION_KEY, sessionId);
+      storageRemove(EMAIL_KEY);
+      markSkipIntroPopups(sessionId);
+      params.delete('token');
+      const qs = params.toString();
+      const next = window.location.pathname + (qs ? `?${qs}` : '') + window.location.hash;
+      window.history.replaceState(null, '', next);
+    }
   }
 } catch {
   // SSR or restricted env — skip silently
