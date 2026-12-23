@@ -1,4 +1,5 @@
-import React, { memo, useState, useRef, useEffect, useMemo } from 'react';
+import React, { memo, useState, useRef, useEffect, useMemo, useLayoutEffect } from 'react';
+import { useReducedMotion } from 'framer-motion';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import type { Components } from 'react-markdown';
@@ -41,8 +42,7 @@ export function normalizeMainSectionMarkdown(text: string): string {
   return out;
 }
 
-/** Reveal one line per tick (~12 lines/sec). */
-const REVEAL_MS_PER_LINE = 80;
+const REVEAL_INTERVAL_MS = 32;
 
 interface AstroMarkdownProps {
   content: string;
@@ -199,61 +199,49 @@ function StreamingMarkdownBody({
 
 function useStreamingReveal(
   content: string,
-  active: boolean,
-  onRevealProgress?: () => void,
+  streaming: boolean,
+  onProgress?: () => void,
 ) {
-  const [visibleLength, setVisibleLength] = useState(0);
-  const contentRef = useRef(content);
-  contentRef.current = content;
-  const onProgressRef = useRef(onRevealProgress);
-  onProgressRef.current = onRevealProgress;
-  const everActiveRef = useRef(false);
+  const reduceMotion = useReducedMotion();
+  // null means a completed message. Never replay history or restart on stream end.
+  const [length, setLength] = useState<number | null>(() => streaming ? 0 : null);
+  const latest = useRef(content);
+  const shown = useRef(0);
+  const progress = useRef(onProgress);
+  const pending = length !== null && length < content.length;
 
-  const wasActiveRef = useRef(false);
+  useLayoutEffect(() => {
+    latest.current = content;
+    if (streaming) progress.current = onProgress;
+    if (length !== null && shown.current !== length) progress.current?.();
+    shown.current = length ?? 0;
+    if (streaming && length === null) setLength(0);
+    if (!streaming && !pending && length !== null) setLength(null);
+  }, [streaming, content, length, pending, onProgress]);
+
   useEffect(() => {
-    if (active && !wasActiveRef.current) {
-      setVisibleLength(0);
-      everActiveRef.current = false;
+    if (!pending) return;
+    if (reduceMotion || document.hidden) {
+      setLength(latest.current.length);
+      return;
     }
-    wasActiveRef.current = active;
-  }, [active]);
+    // Drain the final buffer within about 12 frames, even for a large last chunk.
+    const finalStep = streaming ? 0 : Math.ceil((latest.current.length - shown.current) / 12);
+    const timer = window.setInterval(() => {
+      const text = latest.current;
+      setLength((prev) => {
+        if (prev === null || prev >= text.length) return prev;
+        const step = Math.max(3, finalStep, Math.ceil((text.length - prev) / 18));
+        let next = Math.min(text.length, prev + step);
+        // Keep UTF-16 surrogate pairs together.
+        if (next < text.length && /[\uDC00-\uDFFF]/.test(text[next])) next++;
+        return next;
+      });
+    }, REVEAL_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [pending, streaming, reduceMotion]);
 
-  useEffect(() => {
-    if (!active) return;
-    everActiveRef.current = true;
-    let rafId = 0;
-    let lastTick = 0;
-    const step = (now: number) => {
-      if (now - lastTick >= REVEAL_MS_PER_LINE) {
-        lastTick = now;
-        setVisibleLength((prev) => {
-          const text = contentRef.current;
-          if (prev >= text.length) return prev;
-          const nl = text.indexOf('\n', prev);
-          if (nl === -1) {
-            onProgressRef.current?.();
-            return text.length;
-          }
-          let next = nl + 1;
-          while (next < text.length && text[next] === '\n') next++;
-          onProgressRef.current?.();
-          return next;
-        });
-      }
-      rafId = requestAnimationFrame(step);
-    };
-    rafId = requestAnimationFrame(step);
-    return () => cancelAnimationFrame(rafId);
-  }, [active]);
-
-  useEffect(() => {
-    if (active || !everActiveRef.current) return;
-    if (visibleLength >= content.length) {
-      everActiveRef.current = false;
-    }
-  }, [active, content.length, visibleLength]);
-
-  return visibleLength;
+  return reduceMotion || !pending ? content.length : length;
 }
 
 function StreamingDots() {
@@ -297,32 +285,12 @@ const AstroMarkdown = memo(function AstroMarkdown({
   isStreaming = false,
   onRevealProgress,
 }: AstroMarkdownProps) {
-  const [postStream, setPostStream] = useState(false);
-  const wasStreamingRef = useRef(false);
   const astroSectionStart = useMemo(() => findAstroSectionStart(content), [content]);
+  const visibleLength = useStreamingReveal(content, isStreaming, onRevealProgress);
 
-  useEffect(() => {
-    if (isStreaming) {
-      setPostStream(false);
-    } else if (wasStreamingRef.current) {
-      setPostStream(true);
-    }
-    wasStreamingRef.current = isStreaming;
-  }, [isStreaming]);
-
-  const revealActive = isStreaming || postStream;
-  const visibleLength = useStreamingReveal(content, revealActive, onRevealProgress);
-
-  useEffect(() => {
-    if (!postStream) return;
-    if (visibleLength >= content.length) {
-      setPostStream(false);
-    }
-  }, [postStream, visibleLength, content.length]);
-
-  if (!revealActive) {
+  if (!isStreaming && visibleLength >= content.length) {
     return (
-      <div className="astro-md min-w-0 max-w-full overflow-x-hidden leading-[1.65] stream-md-reveal">
+      <div className="astro-md min-w-0 max-w-full overflow-x-hidden leading-[1.65]">
         <StaticMarkdownBody content={content} />
       </div>
     );

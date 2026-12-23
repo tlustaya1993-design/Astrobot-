@@ -387,9 +387,9 @@ export default function Chat() {
   const initialOpenScrolledConversationRef = useRef<number | null>(null);
   /** Если пользователь вручную скроллит/касается во время ответа — автоследование отключаем. */
   const autoScrollEnabledRef = useRef(true);
-  const [revealScrollTick, setRevealScrollTick] = useState(0);
   const onStreamingRevealProgress = useCallback(() => {
-    setRevealScrollTick((t) => t + 1);
+    const container = messagesScrollRef.current;
+    if (container && autoScrollEnabledRef.current) container.scrollTop = container.scrollHeight;
   }, []);
 
   const lastSendHapticAtRef = useRef(0);
@@ -681,7 +681,7 @@ export default function Chat() {
     const container = messagesScrollRef.current;
     if (!container) return;
     container.scrollTop = container.scrollHeight;
-  }, [isStreamVisibleHere, streamingContentLength, revealScrollTick]);
+  }, [isStreamVisibleHere, streamingContentLength]);
 
   // Если пользователь прокручивает в прошлое — отключаем автоследование; если возвращается к низу — снова включаем.
   useEffect(() => {
