@@ -319,7 +319,7 @@ export default function Chat() {
   const [postPaymentStatus, setPostPaymentStatus] = useState<'checking' | 'credited' | 'unconfirmed' | null>(null);
   const conversationId = match && params?.id ? parseInt(params.id, 10) : undefined;
   const queryClient = useQueryClient();
-  const { data: me } = useGetMe({
+  const { data: me, isLoading: isProfileLoading } = useGetMe({
     request: { headers: getAuthHeaders() },
   });
   const tetiaEntry = readTetiaEntry(me);
@@ -698,16 +698,29 @@ export default function Chat() {
     return () => container.removeEventListener('scroll', onScroll);
   }, []);
 
+  const isYearReading = displayMessages[0]?.role === 'assistant' &&
+    (tetiaEntry.conversationId === conversationId ||
+      (skipIntroPopups && conversation?.title === '2027'));
+  const openReadingAtTop = isYearReading && displayMessages.length === 1;
+
   useLayoutEffect(() => {
-    if (!conversationId || isLoading) return;
+    if (!conversationId || isLoading || !displayMessages.length) return;
+    if (isProfileLoading && conversation?.title === '2027' && !openReadingAtTop) return;
     if (initialOpenScrolledConversationRef.current === conversationId) return;
     const container = messagesScrollRef.current;
     if (!container) return;
-    requestAnimationFrame(() => {
+    if (openReadingAtTop) {
+      container.scrollTop = 0;
+      autoScrollEnabledRef.current = false;
+      initialOpenScrolledConversationRef.current = conversationId;
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
       container.scrollTop = container.scrollHeight;
       initialOpenScrolledConversationRef.current = conversationId;
     });
-  }, [conversationId, isLoading, displayMessages.length]);
+    return () => cancelAnimationFrame(frame);
+  }, [conversationId, isLoading, displayMessages.length, openReadingAtTop, isProfileLoading, conversation?.title]);
 
   useEffect(() => {
     const onVisibility = () => {
@@ -1778,6 +1791,21 @@ export default function Chat() {
                       ? { fontSize: '15.5px', lineHeight: 1.5, fontWeight: 500 }
                       : { fontSize: '16px', lineHeight: 1.65, fontWeight: 400 }}
                   >
+                    {idx === 0 && isYearReading && (
+                      <header className="mb-4">
+                        <div
+                          className="relative -mx-4 -mt-3 mb-4 overflow-hidden px-4 py-5 text-center text-white"
+                          style={{ background: 'radial-gradient(ellipse at bottom, #236359, #10243d 85%)' }}
+                        >
+                          <span aria-hidden className="absolute left-3 top-2 text-xl text-white/70">❄</span>
+                          <span aria-hidden className="absolute bottom-3 right-3 text-white/70">❄</span>
+                          <div aria-hidden className="text-amber-200">✧　🎄　✧</div>
+                          <h2 className="mt-1 text-sm font-medium tracking-wide">Твой прогноз на</h2>
+                          <div className="font-serif text-4xl tracking-widest text-amber-100">2027</div>
+                        </div>
+                        Привет! Я AstroBot. Рад, что ты здесь ✨ Давай посмотрим, что ждёт тебя в новом году.
+                      </header>
+                    )}
                     {msg.role !== 'user' ? (
                       msg.content?.trim() ? (
                         <AstroMarkdown
