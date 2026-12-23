@@ -511,8 +511,8 @@ export default function Onboarding() {
             >
               <OnboardingShell
                 step={2}
-                title="Дата рождения"
-                subtitle="А ты знаешь, что я даю 3 бесплатных запроса, чтобы показать тебе, на что я способен?"
+                title="А ты знаешь?"
+                subtitle="Я даю 3 бесплатных запроса, чтобы показать тебе, на что я способен."
                 mascotSrc={`${import.meta.env.BASE_URL}images/mascot/smile.png`}
                 onLogin={() => openAuthModal('login')}
                 footer={
@@ -595,10 +595,10 @@ export default function Onboarding() {
             >
               <OnboardingShell
                 step={3}
-                title="Город рождения"
+                title="А ещё"
                 subtitle={(
                   <>
-                    А ещё я веду твою персональную астрологическую ленту с прогнозами и итогами на день, неделю и месяц. Я не просто астролог, я - твой астрологический подельник!{' '}
+                    Я веду твою персональную астрологическую ленту с прогнозами и итогами на день, неделю и месяц. Я не просто астролог, я — твой астрологический подельник!{' '}
                     <img
                       src={`${import.meta.env.BASE_URL}images/mascot/smile-face.png`}
                       alt=""
