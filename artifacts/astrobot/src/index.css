@@ -429,11 +429,10 @@ html.flat-bg-test::after {
 
 .chat-welcome-stage {
   position: relative;
-  margin: 0.35rem auto 0;
-  width: 100%;
-  max-width: 28rem;
-  padding: 1.2rem 1.15rem 1.15rem;
-  overflow: hidden;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: clamp(10px, 2dvh, 18px) 14px clamp(10px, 2dvh, 18px) 6px;
   border-radius: 1.6rem;
   border: 1px solid rgba(232, 196, 104, 0.18);
   background:
@@ -443,7 +442,7 @@ html.flat-bg-test::after {
   box-shadow:
     0 18px 44px rgba(8, 6, 20, 0.34),
     inset 0 1px 0 rgba(255, 255, 255, 0.08);
-  text-align: center;
+  text-align: left;
 }
 
 .chat-welcome-mascot {
@@ -451,9 +450,8 @@ html.flat-bg-test::after {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 9.4rem;
-  height: 6.4rem;
-  margin: 0 auto 0.7rem;
+  flex: 0 0 clamp(68px, min(23vw, 13dvh), 104px);
+  aspect-ratio: 1.5;
 }
 
 .chat-welcome-mascot::before {
@@ -474,13 +472,8 @@ html.flat-bg-test::after {
   filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.35));
 }
 
-.chat-welcome-kicker {
-  margin-bottom: 0.35rem;
-  color: rgba(232, 196, 104, 0.82);
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+html.keyboard-open .chat-welcome-panel {
+  display: none;
 }
 
 .chat-forecast-entry {
@@ -522,31 +515,9 @@ html.flat-bg-test::after {
     line-height: 1.2;
   }
 
-  .chat-first-visit .chat-welcome-stage {
-    padding: clamp(8px, 8dvh - 55px, 18px) 12px;
-  }
-
-  .chat-first-visit .chat-welcome-mascot {
-    height: clamp(44px, 45dvh - 316px, 102px);
-    width: auto;
-    aspect-ratio: 1.5;
-    margin-bottom: 4px;
-  }
-
-  .chat-first-visit .chat-welcome-stage h3 {
-    font-size: clamp(18px, 5vw, 21px);
-    margin-bottom: 4px;
-  }
-
-  .chat-first-visit [data-tutorial-id="free-requests"] {
-    line-height: 1.4;
-  }
 }
 
 @media (max-width: 360px) {
-  .chat-returning-home [data-tutorial-id="forecast-card"] {
-    display: none;
-  }
 
   .chat-returning-saved {
     padding-top: 0.5rem;
@@ -555,18 +526,8 @@ html.flat-bg-test::after {
 }
 
 @media (max-height: 500px) {
-  .chat-returning-home [data-tutorial-id="forecast-card"],
-  .chat-returning-copy,
-  .chat-returning-title,
-  .chat-returning-saved-question,
-  .chat-returning-continue-date,
-  .chat-welcome-mascot,
-  .chat-welcome-kicker {
+  .chat-returning-continue-date {
     display: none;
-  }
-
-  .chat-returning-panel {
-    padding-top: 0;
   }
 
   .chat-returning-actions {

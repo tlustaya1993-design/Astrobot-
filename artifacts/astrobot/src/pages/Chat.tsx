@@ -40,6 +40,7 @@ import PwaInstallBanner from '@/components/pwa/PwaInstallBanner';
 import { useAuth } from '@/context/AuthContext';
 import { toast } from '@/hooks/use-toast';
 import { ConsentCheckboxText, hasStoredConsent, recordConsent } from '@/components/legal/ConsentCheckbox';
+import { Dialog, DialogClose, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import { getToken } from '@/lib/session';
 import {
   getContactExtendedMode as loadContactExtendedMode,
@@ -125,9 +126,7 @@ function pronounsByGender(gender: Gender): {
 }
 
 const SELF_EMPTY_HEADING = 'Привет, я твой АстроБот!';
-
-const SELF_EMPTY_WELCOME =
-  'Спрашивай про отношения, работу, деньги, ребёнка или любую ситуацию, которая сейчас занимает мысли — я посмотрю её через твою карту и помогу разобраться';
+const SELF_EMPTY_WELCOME = 'Что тебя волнует сегодня? Давай разберёмся вместе.';
 
 type MeQuota = {
   isUnlimited?: boolean | null;
@@ -342,6 +341,9 @@ export default function Chat() {
   }, [freshOnboarding]);
   const [needsConsent, setNeedsConsent] = useState(() => !hasStoredConsent());
   const [acceptLegal, setAcceptLegal] = useState(false);
+  const [consentOpen, setConsentOpen] = useState(false);
+  const [savingConsent, setSavingConsent] = useState(false);
+  const [consentError, setConsentError] = useState(false);
   const [selectedContactId, setSelectedContactId] = useState<number | null>(null);
   /** Расширенный разбор по контакту: каждое сообщение = 2× запроса (см. сервер). */
   const [contactExtendedMode, setContactExtendedMode] = useState(false);
@@ -1002,23 +1004,22 @@ export default function Chat() {
       });
       return;
     }
-    if (!skipIntroPopups && needsConsent && !acceptLegal) {
-      toast({
-        title: 'Нужно согласие',
-        description: 'Отметьте галочку под полем ввода.',
-      });
-      return;
-    }
     if (!skipIntroPopups && needsConsent) {
+      if (!consentOpen || !acceptLegal) {
+        inputRef.current?.blur();
+        setConsentOpen(true);
+        return;
+      }
+      setSavingConsent(true);
+      setConsentError(false);
       const saved = await recordConsent();
+      setSavingConsent(false);
       if (!saved) {
-        toast({
-          title: 'Не удалось сохранить согласие',
-          description: 'Попробуйте ещё раз.',
-        });
+        setConsentError(true);
         return;
       }
       setNeedsConsent(false);
+      setConsentOpen(false);
     }
     setFeedOpen(false);
     trySendHaptic(lastSendHapticAtRef);
@@ -1593,7 +1594,7 @@ export default function Chat() {
               <motion.div
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
-                className={`flex flex-col ${showReturningHome ? 'min-h-0 flex-1 chat-returning-home' : 'grow shrink-0 chat-first-visit'}`}
+                className="flex grow shrink-0 flex-col"
               >
                 <div className="mx-auto w-full max-w-md shrink-0" data-tutorial-id="forecast-card">
                   <DailyForecastCard
@@ -1604,28 +1605,26 @@ export default function Chat() {
                   />
                 </div>
 
-                {showReturningHome ? (
-                  <div className="chat-returning-panel mx-auto flex w-full max-w-md flex-1 flex-col items-center justify-center pt-1 text-center">
-                    <div className="chat-welcome-stage">
-                      <div className="chat-welcome-mascot">
-                        <img
-                          src={`${import.meta.env.BASE_URL}images/welcome-astrobot.png`}
-                          alt=""
-                          role="presentation"
-                          width={360}
-                          height={240}
-                          draggable={false}
-                        />
-                      </div>
-                      <p className="chat-welcome-kicker">Личный астролог</p>
-                      <h3 className="chat-returning-title mb-1.5 w-full font-display text-[1.35rem] font-semibold leading-snug text-foreground">
-                        {profileName ? `С возвращением, ${profileName}` : 'С возвращением'}
+                <div className="chat-welcome-panel mx-auto flex w-full max-w-md grow flex-col justify-center gap-2 pt-3">
+                  <div className="chat-welcome-stage">
+                    <div className="chat-welcome-mascot">
+                      <img src={`${import.meta.env.BASE_URL}images/welcome-astrobot.png`} alt="" width={360} height={240} draggable={false} />
+                    </div>
+                    <div className="min-w-0 [overflow-wrap:anywhere]">
+                      <h3 className="mb-1 font-display text-lg font-semibold leading-tight">
+                        {showReturningHome
+                          ? profileName ? `С возвращением, ${profileName}!` : 'С возвращением!'
+                          : SELF_EMPTY_HEADING}
                       </h3>
-                      <p className="chat-returning-copy mb-4 w-full text-[13.5px] leading-relaxed text-foreground/70">
-                        {lastConversation
-                          ? 'Можно продолжить прошлый разговор или задать новый вопрос.'
+                      <p data-tutorial-id={showReturningHome ? undefined : 'free-requests'} className="text-sm leading-snug text-foreground/75">
+                        {showReturningHome && lastConversation
+                          ? 'Продолжим прошлый разговор или начнём новый?'
                           : SELF_EMPTY_WELCOME}
                       </p>
+                    </div>
+                  </div>
+                  {showReturningHome && (
+                    <>
                       {savedSituation && (
                         <button
                           type="button"
@@ -1671,34 +1670,9 @@ export default function Chat() {
                           Новый вопрос
                         </button>
                       </div>
-                    </div>
-                  </div>
-                ) : (
-                <div className="chat-hero-welcome flex flex-1 flex-col items-center justify-center pt-1 text-center">
-                  <div className="chat-welcome-stage">
-                    <div className="chat-welcome-mascot">
-                      <img
-                        src={`${import.meta.env.BASE_URL}images/welcome-astrobot.png`}
-                        alt=""
-                        role="presentation"
-                        width={360}
-                        height={240}
-                        draggable={false}
-                      />
-                    </div>
-                    <p className="chat-welcome-kicker">Личный астролог</p>
-                    <h3 className="mb-1.5 w-full font-display text-[1.35rem] font-semibold leading-snug text-foreground">
-                      {SELF_EMPTY_HEADING}
-                    </h3>
-                    <p
-                      data-tutorial-id="free-requests"
-                      className="w-full text-[13.5px] leading-relaxed text-foreground/70"
-                    >
-                      {SELF_EMPTY_WELCOME}
-                    </p>
-                  </div>
+                    </>
+                  )}
                 </div>
-                )}
               </motion.div>
             )}
 
@@ -1972,17 +1946,7 @@ export default function Chat() {
                 )}
               </p>
             )}
-            {availableRequests != null && (
-              <p className="px-1 pb-1 text-[11px] leading-tight text-muted-foreground">
-                Доступно: {formatRequestCount(availableRequests)}
-                {inputValue.trim()
-                  ? ` · Этот вопрос: ${nextRequestCost}`
-                  : ''}
-                {inputValue.trim().length >= LONG_QUESTION_CHARS
-                  ? ' · длинный вопрос'
-                  : ''}
-              </p>
-            )}
+
             {cannotAffordNext && (
               <div className="mb-1.5 rounded-xl border border-amber-400/20 bg-amber-400/10 px-3 py-2 text-[12px] leading-snug text-amber-100">
                 {availableRequests === 0 ? 'Запросы закончились.' : 'Не хватает запросов.'}
@@ -2012,6 +1976,17 @@ export default function Chat() {
                 {inputValue.length}/{MAX_CHAT_MESSAGE_CHARS}
               </div>
             )}
+            {availableRequests != null && (
+              <p className="px-1 pb-1 text-right text-[11px] leading-tight text-muted-foreground">
+                Доступно: {formatRequestCount(availableRequests)}
+                {inputValue.trim()
+                  ? ` · Этот вопрос: ${nextRequestCost}`
+                  : ''}
+                {inputValue.trim().length >= LONG_QUESTION_CHARS
+                  ? ' · длинный вопрос'
+                  : ''}
+              </p>
+            )}
             <form data-tutorial-id="chat-input" onSubmit={handleSend} className="relative flex items-end">
               <textarea
                 ref={inputRef}
@@ -2039,7 +2014,7 @@ export default function Chat() {
               />
               <motion.button
                 type="submit"
-                disabled={!inputValue.trim() || isStreaming || inputTooLong || cannotAffordNext || (!skipIntroPopups && needsConsent && !acceptLegal)}
+                disabled={!inputValue.trim() || isStreaming || inputTooLong || cannotAffordNext}
                 onPointerDown={() => {
                   if (isStreaming || !inputValue.trim() || inputTooLong || cannotAffordNext) return;
                   trySendHaptic(lastSendHapticAtRef);
@@ -2056,17 +2031,28 @@ export default function Chat() {
                 <Send className="w-4 h-4 ml-0.5" />
               </motion.button>
             </form>
-            {!skipIntroPopups && needsConsent && (
-              <label className="mt-2 flex items-start gap-2 px-2 text-left text-[11px] leading-snug text-muted-foreground">
-                <input
-                  type="checkbox"
-                  className="mt-0.5"
-                  checked={acceptLegal}
-                  onChange={(e) => setAcceptLegal(e.target.checked)}
-                />
-                <ConsentCheckboxText />
-              </label>
-            )}
+            <Dialog open={consentOpen} onOpenChange={(open) => {
+              if (savingConsent) return;
+              setConsentOpen(open);
+              setAcceptLegal(false);
+              setConsentError(false);
+            }}>
+              <DialogContent className="w-[calc(100%-2rem)] max-w-sm rounded-2xl p-5" onCloseAutoFocus={(event) => event.preventDefault()}>
+                <DialogTitle className="pr-6">Перед первым вопросом</DialogTitle>
+                <DialogDescription>Подтверди согласие, чтобы отправить вопрос.</DialogDescription>
+                <label className="flex items-start gap-3 text-sm leading-relaxed">
+                  <input type="checkbox" className="mt-1 size-5 shrink-0" checked={acceptLegal}
+                    disabled={savingConsent} onChange={(e) => setAcceptLegal(e.target.checked)} />
+                  <ConsentCheckboxText />
+                </label>
+                {consentError && <p role="alert" className="text-sm text-destructive">Не удалось сохранить согласие. Попробуй ещё раз.</p>}
+                <button type="button" disabled={!acceptLegal || savingConsent} onClick={() => void handleSend()}
+                  className="rounded-full bg-primary px-4 py-3 font-semibold text-primary-foreground disabled:opacity-50">
+                  {savingConsent ? 'Сохраняем…' : 'Согласиться и отправить'}
+                </button>
+                <DialogClose disabled={savingConsent} className="py-2 text-sm">Вернуться к вопросу</DialogClose>
+              </DialogContent>
+            </Dialog>
           </div>
           </div>
           {/* Nav tabs — part of the unified bottom panel */}
