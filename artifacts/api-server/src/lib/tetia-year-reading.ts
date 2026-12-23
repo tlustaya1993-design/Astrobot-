@@ -5,7 +5,8 @@ import {
 } from "@workspace/integrations-anthropic-ai";
 import { meteredClaudeMessage } from "./metered-model.js";
 import { logger } from "./logger.js";
-import { ensureYearReadingFootnote, TETIA_YEAR_FOOTNOTE } from "./tetia-intake.js";
+import { ensureYearReadingFootnote, yearReadingFootnote } from "./tetia-intake.js";
+import { FREE_REQUESTS_LIMIT } from "./billing-policy.js";
 import {
   safeBuildSystemPrompt,
   type ForecastAnchor,
@@ -24,7 +25,7 @@ const YEAR_REQUEST = `Собери персональный разбор 2027 г
 
 Формат обычного ответа: 2–4 смысловых абзаца с короткими жирными заголовками и компактный блок ✦.
 
-В самом конце одна короткая техническая приписка: ${TETIA_YEAR_FOOTNOTE}`;
+В самом конце одна короткая техническая приписка: `;
 
 export function tetiaForecastAnchor(year = TETIA_FORECAST_YEAR): ForecastAnchor {
   return { year, asOf: new Date(Date.UTC(year, 0, 1, 12, 0, 0)) };
@@ -38,6 +39,7 @@ type ReadingProfile = {
   birthLat?: number | null;
   birthLng?: number | null;
   birthTimeUnknown?: boolean | null;
+  freeRequestsLimit?: number | null;
 };
 
 export async function generateTetiaYearReading(profile: ReadingProfile): Promise<string> {
@@ -45,6 +47,7 @@ export async function generateTetiaYearReading(profile: ReadingProfile): Promise
     throw new Error("LLM_UNAVAILABLE");
   }
 
+  const limit = profile.freeRequestsLimit ?? FREE_REQUESTS_LIMIT;
   const timeNote = profile.birthTimeUnknown
     ? "\n\nВремя рождения неизвестно: в расчёте стоит 12:00. В начале коротко скажи, что дома и часовые тайминги из-за этого приблизительные. Не выдавай их за точный факт."
     : "";
@@ -67,7 +70,7 @@ export async function generateTetiaYearReading(profile: ReadingProfile): Promise
     max_tokens: 8192,
     temperature: 0.2,
     system,
-    messages: [{ role: "user", content: YEAR_REQUEST + timeNote }],
+    messages: [{ role: "user", content: YEAR_REQUEST + yearReadingFootnote(limit) + timeNote }],
   });
 
   const block = response.content.find((part) => part.type === "text");
@@ -76,5 +79,5 @@ export async function generateTetiaYearReading(profile: ReadingProfile): Promise
     logger.error({ model: CHAT_MODEL }, "Tetia year reading returned empty text");
     throw new Error("LLM_EMPTY");
   }
-  return ensureYearReadingFootnote(text);
+  return ensureYearReadingFootnote(text, limit);
 }

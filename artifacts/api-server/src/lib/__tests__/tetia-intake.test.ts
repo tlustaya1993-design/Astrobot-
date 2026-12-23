@@ -40,14 +40,18 @@ describe("tetia geocode", () => {
 });
 
 describe("year reading footnote", () => {
-  it("appends the five-request note when the model omitted it", () => {
+  it("keeps the existing profile allowance", () => {
+    expect(ensureYearReadingFootnote("2027", 5)).toContain("5 бесплатных запросов");
+  });
+
+  it("appends the three-request note when the model omitted it", () => {
     const text = ensureYearReadingFootnote("**Год в целом**\nСдержанный цикл.");
-    expect(text).toContain("5 бесплатных запросов");
+    expect(text).toContain("3 бесплатных запроса");
     expect(text.startsWith("**Год в целом**")).toBe(true);
   });
 
   it("does not duplicate the note", () => {
-    const once = ensureYearReadingFootnote("Уже есть 5 бесплатных запросов в чате.");
-    expect(once.match(/5 бесплатн/g)?.length).toBe(1);
+    const once = ensureYearReadingFootnote("Уже есть 3 бесплатных запроса в чате.");
+    expect(once.match(/3 бесплатн/g)?.length).toBe(1);
   });
 });

@@ -147,20 +147,20 @@ describe("profile-specific free units", () => {
     expect(getQuotaSummary(owner).freeRemaining).toBe(limit === null ? 4 : 0);
   });
 
-  it("keeps Tetia on the configured quota, including repeat intake", async () => {
+  it("uses the new web quota for Tetia without resetting usage on repeat intake", async () => {
     const note = ensureYearReadingFootnote("2027");
-    expect(note).toContain("7 бесплатных запросов");
+    expect(note).toContain("3 бесплатных запроса");
     expect(ensureYearReadingFootnote(note)).toBe(note);
     const payload = { telegram_id: "42", birth_date: "1991-03-14", birth_time: null, birth_city: "Москва" };
     expect(await request(tetia, "/tetia-onboarding", "", payload)).toMatchObject({ success: true });
     const [owner] = await db.select().from(usersTable).where(eq(usersTable.telegramId, "42"));
-    expect(owner).toMatchObject({ source: "tetia", freeRequestsLimit: null, requestsBalance: 0 });
+    expect(owner).toMatchObject({ source: "tetia", freeRequestsLimit: 3, requestsBalance: 0 });
     const charge = await commitMessageSend({
       sessionId: owner.sessionId, conversationId: owner.introConversationId!, requestCost: 3, content: "test",
     });
     expect(charge.paidUnits).toBe(0);
     await request(tetia, "/tetia-onboarding", "", payload);
-    expect(await request(users, "/me", owner.sessionId)).toMatchObject({ freeLimit: 7, freeRemaining: 4 });
+    expect(await request(users, "/me", owner.sessionId)).toMatchObject({ freeLimit: 3, freeRemaining: 0 });
   });
 
   it("restores legacy and web cohorts without overriding an existing profile", async () => {

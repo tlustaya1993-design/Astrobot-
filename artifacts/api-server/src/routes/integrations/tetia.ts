@@ -144,7 +144,6 @@ router.post("/tetia-onboarding", async (req, res) => {
           telegramId,
           requestsBalance: 0,
           requestsUsed: 0,
-          freeRequestsLimit: null, // Keep the configured Tetia allowance.
           ...profileFields,
         })
         .returning();

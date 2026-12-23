@@ -1,15 +1,16 @@
-import { FREE_REQUESTS_LIMIT } from "./billing-policy.js";
+import { NEW_WEB_FREE_LIMIT } from "@workspace/db/schema";
 
-const plural = new Intl.PluralRules("ru").select(FREE_REQUESTS_LIMIT);
-const freeRequests = plural === "one" ? "бесплатный запрос"
-  : plural === "few" ? "бесплатных запроса" : "бесплатных запросов";
-export const TETIA_YEAR_FOOTNOTE =
-  `Разбор подготовлен на основе базовых транзитов 2027 года. Чтобы уточнить конкретные даты, сферы и вопросы, в этом чате ${plural === "one" ? "доступен" : "доступны"} ${FREE_REQUESTS_LIMIT} ${freeRequests}.`;
+export function yearReadingFootnote(limit: number) {
+  const plural = new Intl.PluralRules("ru").select(limit);
+  const freeRequests = plural === "one" ? "бесплатный запрос"
+    : plural === "few" ? "бесплатных запроса" : "бесплатных запросов";
+  return `Разбор подготовлен на основе базовых транзитов 2027 года. Чтобы уточнить конкретные даты, сферы и вопросы, в этом чате ${plural === "one" ? "доступен" : "доступны"} ${limit} ${freeRequests}.`;
+}
 
-export function ensureYearReadingFootnote(text: string): string {
+export function ensureYearReadingFootnote(text: string, limit = NEW_WEB_FREE_LIMIT): string {
   const trimmed = text.trim();
-  if (new RegExp(`\\b${FREE_REQUESTS_LIMIT}\\s+бесплатн`, "i").test(trimmed)) return trimmed;
-  return `${trimmed}\n\n${TETIA_YEAR_FOOTNOTE}`;
+  if (new RegExp(`\\b${limit}\\s+бесплатн`, "i").test(trimmed)) return trimmed;
+  return `${trimmed}\n\n${yearReadingFootnote(limit)}`;
 }
 
 export class TetiaIntakeError extends Error {
