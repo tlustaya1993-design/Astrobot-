@@ -384,7 +384,7 @@ export default function Chat() {
     const el = inputRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    const next = Math.min(Math.max(el.scrollHeight, 52), 140);
+    const next = el.value ? Math.max(el.scrollHeight + 2, 52) : 52;
     el.style.height = `${next}px`;
   };
 
@@ -593,9 +593,22 @@ export default function Chat() {
     void loadContacts();
   }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     resizeComposer();
   }, [inputValue]);
+
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    let width = el.clientWidth;
+    const observer = new ResizeObserver(() => {
+      if (width === el.clientWidth) return;
+      width = el.clientWidth;
+      resizeComposer();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   useLayoutEffect(() => {
     if (!pendingScrollAfterSendRef.current) return;
@@ -1466,7 +1479,7 @@ export default function Chat() {
             className={`flex-1 min-w-0 overflow-x-hidden overscroll-y-contain [overflow-anchor:none] ${
               feedOpen
                 ? 'flex flex-col overflow-hidden px-0 py-0'
-                : `overflow-y-auto px-3 py-3 ${
+                : `overflow-y-auto px-4 py-3 ${
                     showContactModePicker || showSelfEmptyHero || showPostPaymentGuestHero ? 'flex flex-col' : ''
                   }`
             }`}
@@ -1580,7 +1593,7 @@ export default function Chat() {
               <motion.div
                 initial={{ opacity: 0, y: 20 }}
                 animate={{ opacity: 1, y: 0 }}
-                className={`flex min-h-0 flex-1 flex-col${showReturningHome ? ' chat-returning-home' : ''}`}
+                className={`flex flex-col ${showReturningHome ? 'min-h-0 flex-1 chat-returning-home' : 'grow shrink-0 chat-first-visit'}`}
               >
                 <div className="mx-auto w-full max-w-md shrink-0" data-tutorial-id="forecast-card">
                   <DailyForecastCard
@@ -1942,7 +1955,7 @@ export default function Chat() {
             />
           )}
           <div className="px-4 pb-2 pt-0">
-            <p className="px-3 pb-1.5 text-center text-[11px] leading-tight text-muted-foreground/70">
+            <p className="pb-1 text-center text-[11px] leading-tight text-muted-foreground/70">
               АстроБот может допускать ошибки. Проверяйте важную информацию.
             </p>
             {postPaymentStatus && (
@@ -2013,16 +2026,15 @@ export default function Chat() {
                   setInputValue(e.target.value);
                   resizeComposer();
                 }}
-                onInput={resizeComposer}
                 placeholder={
                   selectedContactId
                     ? contactExtendedMode
                       ? 'Прогноз, этапы отношений, сценарий...'
                       : 'Что с ним сейчас, что между вами...'
-                    : 'Напиши, что сейчас занимает мысли...'
+                    : 'Напиши свой вопрос...'
                 }
                 rows={1}
-                className="w-full min-h-[48px] max-h-[140px] resize-none overflow-y-auto rounded-3xl border border-white/[0.08] bg-white/[0.04] py-2.5 pl-4 pr-14 text-[15px] text-foreground leading-relaxed outline-none backdrop-blur-sm transition-all placeholder:text-muted-foreground focus:border-primary/35 focus:ring-1 focus:ring-primary/30"
+                className="w-full min-h-[52px] max-h-[min(140px,14dvh)] resize-none overflow-y-auto rounded-3xl border border-white/[0.08] bg-white/[0.04] py-3 pl-4 pr-14 text-base text-foreground leading-6 outline-none backdrop-blur-sm transition-colors placeholder:text-muted-foreground focus:border-primary/35 focus:ring-1 focus:ring-primary/30"
                 disabled={isStreaming}
               />
               <motion.button

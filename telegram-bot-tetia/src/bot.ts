@@ -1,10 +1,15 @@
-import { Bot, InlineKeyboard, session, type Context, type SessionFlavor } from "grammy";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Bot, InlineKeyboard, InputFile, Keyboard, session, type Context, type SessionFlavor } from "grammy";
 import { requestYearReading } from "./api.js";
 
-type Step = "year" | "month" | "day" | "time" | "city" | "confirm";
+const WELCOME_PHOTO = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "assets", "tetia-welcome.jpg");
+
+type Step = "consent" | "decade" | "year" | "month" | "day" | "time" | "city" | "confirm" | "fix";
 
 interface SessionData {
   step: Step;
+  birthDecade?: number;
   birthYear?: number;
   birthMonth?: number;
   birthDate?: string;
@@ -15,38 +20,48 @@ interface SessionData {
 
 export type BotContext = Context & SessionFlavor<SessionData>;
 
-const TIME_UNKNOWN = "tu";
 const FINALE_CAPTION =
   "🎙 <i>Так. Всё, я ему отправила. Он сейчас всё рассчитает и пришлёт. Я тебя ему передаю. Я за тебя спокойна. Он надёжный, дотошный, я у него всё спрашиваю уже пару лет. Я поеду по делам, а ты отдыхай здесь спокойно и поболтай с помощником. Ну? Не дадим засранцам испортить твой Новый год, да? Всё, я поехала. Обняла тебя. На связи, дорогая.</i>";
 const MIN_YEAR = 1940;
-const YEARS_PER_PAGE = 12;
 
 const MONTHS = [
-  "янв", "фев", "мар", "апр", "май", "июн",
-  "июл", "авг", "сен", "окт", "ноя", "дек",
+  "январь", "февраль", "март", "апрель", "май", "июнь",
+  "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь",
 ] as const;
+
+const CONSENT = "Согласна";
+const CONFIRM_YES = "Да, всё верно. Отправляй помощнику на расчёт";
+const CONFIRM_FIX = "Исправить ошибку";
+const FIX_DATE = "Дату";
+const FIX_TIME = "Время";
+const FIX_CITY = "Город";
+const FIX_RESET = "Заполнить заново";
+const BACK_DECADE = "← к десятилетию";
+const BACK_YEAR = "← к году";
+const BACK_MONTH = "← к месяцу";
+const TIME_UNKNOWN_TEXT = "Точное время не знаю";
 
 function appOrigin(): string {
   return (process.env.PUBLIC_APP_URL?.trim() || "https://astroai.site").replace(/\/+$/, "");
 }
 
-function startText(): string {
+function consentText(): string {
   const origin = appOrigin();
   return [
-    "Здравствуйте. Я помощник Тёти.",
+    "Проходи, тут нам будет удобнее.",
     "",
-    "Мне нужны дата, время и город рождения — я передам их её знакомому. Он человек педантичный: разложит год по полочкам и без лишней лирики.",
+    `Сначала — формальности: чтобы я могла посмотреть твой прогноз, подтверди согласие с <a href="${origin}/offer">офертой</a> и <a href="${origin}/privacy">политикой</a>.`,
     "",
-    "Выберите год рождения кнопками ниже.",
-    "",
-    "Вводя дату рождения, вы соглашаетесь с публичной офертой и политикой конфиденциальности:",
-    `${origin}/offer`,
-    `${origin}/privacy`,
+    "Потом перейдём к данным рождения.",
   ].join("\n");
 }
 
 function emptySession(): SessionData {
-  return { step: "year" };
+  return { step: "consent" };
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function pad(value: number): string {
@@ -57,61 +72,80 @@ function daysInMonth(year: number, month: number): number {
   return new Date(Date.UTC(year, month, 0)).getUTCDate();
 }
 
-function yearKeyboard(page: number): InlineKeyboard {
+function decadeKeyboard(): Keyboard {
   const current = new Date().getFullYear();
-  const years: number[] = [];
-  for (let year = current; year >= MIN_YEAR; year -= 1) years.push(year);
-  const pages = Math.ceil(years.length / YEARS_PER_PAGE);
-  const safePage = Math.max(0, Math.min(page, pages - 1));
-  const slice = years.slice(safePage * YEARS_PER_PAGE, (safePage + 1) * YEARS_PER_PAGE);
-  const kb = new InlineKeyboard();
-  slice.forEach((year, index) => {
-    kb.text(String(year), `y:${year}`);
+  const newest = Math.floor(current / 10) * 10;
+  const oldest = Math.floor(MIN_YEAR / 10) * 10;
+  const kb = new Keyboard();
+  let col = 0;
+  for (let decade = newest; decade >= oldest; decade -= 10) {
+    kb.text(`${decade}-е`);
+    col += 1;
+    if (col % 3 === 0) kb.row();
+  }
+  if (col % 3 !== 0) kb.row();
+  return kb.resized();
+}
+
+function yearKeyboard(decade: number): Keyboard {
+  const current = new Date().getFullYear();
+  const start = Math.max(decade, MIN_YEAR);
+  const end = Math.min(decade + 9, current);
+  const kb = new Keyboard();
+  let col = 0;
+  for (let year = end; year >= start; year -= 1) {
+    kb.text(String(year));
+    col += 1;
+    if (col % 4 === 0) kb.row();
+  }
+  if (col % 4 !== 0) kb.row();
+  kb.text(BACK_DECADE);
+  return kb.resized();
+}
+
+function monthKeyboard(): Keyboard {
+  const kb = new Keyboard();
+  MONTHS.forEach((label, index) => {
+    kb.text(label);
     if (index % 3 === 2) kb.row();
   });
-  if (slice.length % 3 !== 0) kb.row();
-  if (safePage < pages - 1) kb.text("← РАНЬШЕ", `yp:${safePage + 1}`);
-  if (safePage > 0) kb.text("ПОЗЖЕ →", `yp:${safePage - 1}`);
-  return kb;
+  kb.row().text(BACK_YEAR);
+  return kb.resized();
 }
 
-function monthKeyboard(): InlineKeyboard {
-  const kb = new InlineKeyboard();
-  MONTHS.forEach((label, index) => {
-    kb.text(label, `m:${index + 1}`);
-    if (index % 4 === 3) kb.row();
-  });
-  kb.text("← к году", "back:year");
-  return kb;
-}
-
-function dayKeyboard(year: number, month: number): InlineKeyboard {
+function dayKeyboard(year: number, month: number): Keyboard {
   const count = daysInMonth(year, month);
-  const kb = new InlineKeyboard();
+  const kb = new Keyboard();
   for (let day = 1; day <= count; day += 1) {
-    kb.text(String(day), `d:${day}`);
+    kb.text(String(day));
     if (day % 7 === 0) kb.row();
   }
   if (count % 7 !== 0) kb.row();
-  kb.text("← к месяцу", "back:month");
-  return kb;
+  kb.text(BACK_MONTH);
+  return kb.resized();
 }
 
-function timeKeyboard(): InlineKeyboard {
-  return new InlineKeyboard().text("Точное время не знаю", TIME_UNKNOWN);
+function timeKeyboard(): Keyboard {
+  return new Keyboard().text(TIME_UNKNOWN_TEXT).resized().oneTime();
 }
 
-function summaryKeyboard(): InlineKeyboard {
-  return new InlineKeyboard().text("Всё верно", "ok").text("Исправить ошибку", "fix");
+function summaryKeyboard(): Keyboard {
+  return new Keyboard().text(CONFIRM_YES).row().text(CONFIRM_FIX).resized().oneTime();
 }
 
-function fixKeyboard(): InlineKeyboard {
-  return new InlineKeyboard()
-    .text("Дату", "fix:date")
-    .text("Время", "fix:time")
-    .text("Город", "fix:city")
+function fixKeyboard(): Keyboard {
+  return new Keyboard()
+    .text(FIX_DATE)
+    .text(FIX_TIME)
+    .text(FIX_CITY)
     .row()
-    .text("Заполнить заново", "fix:reset");
+    .text(FIX_RESET)
+    .resized()
+    .oneTime();
+}
+
+function consentKeyboard(): Keyboard {
+  return new Keyboard().text(CONSENT).resized().oneTime();
 }
 
 function formatBirthDate(iso: string): string {
@@ -140,15 +174,36 @@ export function parseTypedBirthTime(raw: string): string | null {
   return `${pad(hours)}:${pad(minutes)}`;
 }
 
-async function askYear(ctx: BotContext, mode: "start" | "pick" = "start"): Promise<void> {
+async function askConsent(ctx: BotContext): Promise<void> {
+  ctx.session.step = "consent";
+  await ctx.replyWithPhoto(new InputFile(WELCOME_PHOTO), {
+    caption: consentText(),
+    parse_mode: "HTML",
+    reply_markup: consentKeyboard(),
+  });
+}
+
+async function askDecade(ctx: BotContext, mode: "start" | "pick" = "start"): Promise<void> {
+  ctx.session.step = "decade";
+  const text = mode === "pick"
+    ? "Давай ещё раз: в каком десятилетии ты родилась?"
+    : "Давай к делу: в каком десятилетии ты родилась?";
+  await ctx.reply(text, { reply_markup: decadeKeyboard() });
+}
+
+async function askYear(ctx: BotContext): Promise<void> {
+  const decade = ctx.session.birthDecade;
+  if (decade == null) {
+    await askDecade(ctx);
+    return;
+  }
   ctx.session.step = "year";
-  const text = mode === "start" ? startText() : "Выберите год рождения.";
-  await ctx.reply(text, { reply_markup: yearKeyboard(0) });
+  await ctx.reply("Теперь сам год:", { reply_markup: yearKeyboard(decade) });
 }
 
 async function askMonth(ctx: BotContext): Promise<void> {
   ctx.session.step = "month";
-  await ctx.reply(`Год ${ctx.session.birthYear}. Теперь месяц.`, { reply_markup: monthKeyboard() });
+  await ctx.reply("Теперь месяц рождения:", { reply_markup: monthKeyboard() });
 }
 
 async function askDay(ctx: BotContext): Promise<void> {
@@ -156,7 +211,7 @@ async function askDay(ctx: BotContext): Promise<void> {
   const month = ctx.session.birthMonth;
   if (!year || !month) return;
   ctx.session.step = "day";
-  await ctx.reply(`${MONTHS[month - 1]} ${year}. Теперь число.`, {
+  await ctx.reply("Супер, и день рождения:", {
     reply_markup: dayKeyboard(year, month),
   });
 }
@@ -185,14 +240,15 @@ function draftReady(session: SessionData): session is SessionData & {
 
 async function showSummary(ctx: BotContext): Promise<void> {
   if (!draftReady(ctx.session)) {
-    await askYear(ctx);
+    await askDecade(ctx);
     return;
   }
   ctx.session.step = "confirm";
   const timeLabel = ctx.session.birthTime ?? "Неизвестно";
   await ctx.reply(
     [
-      "Проверь: правильно все?",
+      "Проверь, всё правильно? ✨",
+      "Если да — отправлю своему помощнику на расчёт.",
       "",
       `Дата рождения: ${formatBirthDate(ctx.session.birthDate)}`,
       `Время рождения: ${timeLabel}`,
@@ -219,35 +275,16 @@ async function sendFinaleNote(ctx: BotContext): Promise<void> {
       console.error("finale video note failed", err);
     }
   }
-  await ctx.reply(FINALE_CAPTION, { parse_mode: "HTML" });
-}
-
-async function pulseTyping(ctx: BotContext, until: Promise<unknown>): Promise<void> {
-  const chatId = ctx.chat?.id;
-  if (!chatId) return;
-  let done = false;
-  void until.finally(() => {
-    done = true;
+  await ctx.reply(FINALE_CAPTION, {
+    parse_mode: "HTML",
+    reply_markup: { remove_keyboard: true },
   });
-  while (!done) {
-    await ctx.api.sendChatAction(chatId, "typing").catch(() => undefined);
-    if (done) return;
-    await Promise.race([
-      until.then(() => undefined, () => undefined),
-      new Promise((resolve) => setTimeout(resolve, 4000)),
-    ]);
-  }
-}
-
-async function deleteHourglass(ctx: BotContext, messageId: number | undefined): Promise<void> {
-  if (messageId == null || !ctx.chat) return;
-  await ctx.api.deleteMessage(ctx.chat.id, messageId).catch(() => undefined);
 }
 
 async function submit(ctx: BotContext): Promise<void> {
   if (!draftReady(ctx.session)) {
     ctx.session.submitting = false;
-    await askYear(ctx);
+    await askDecade(ctx);
     return;
   }
   const from = ctx.from;
@@ -277,24 +314,11 @@ async function submit(ctx: BotContext): Promise<void> {
     (value) => ({ status: "ok" as const, value }),
     () => ({ status: "error" as const }),
   );
-  let settledFlag = false;
-  const tracked = reading.then((value) => {
-    settledFlag = true;
-    return value;
-  });
   await sendFinaleNote(ctx).catch((err) => {
     console.error("finale video note failed", err);
   });
-
-  let hourglassId: number | undefined;
-  if (!settledFlag) {
-    const hourglass = await ctx.reply("⏳");
-    hourglassId = hourglass.message_id;
-    await pulseTyping(ctx, tracked);
-  }
-
-  const settled = await tracked;
-  await deleteHourglass(ctx, hourglassId);
+  const pause = sleep(15_000);
+  const settled = await reading;
   if (settled.status === "error") {
     ctx.session.submitting = false;
     ctx.session.step = "city";
@@ -318,17 +342,19 @@ async function submit(ctx: BotContext): Promise<void> {
   }
 
   const redirectUrl = result.redirectUrl;
+  await pause;
   resetSession(ctx);
 
   const keyboard = new InlineKeyboard().url("Открыть прогноз на 2027", redirectUrl);
   await ctx.reply(
-    "Готово, милая✨",
+    ["Готово, милая ✨", "", "Заходи, смотри, задавай ему вопросы. Он — профи в своём деле."].join("\n"),
     { reply_markup: keyboard },
   );
 }
 
 function resetSession(ctx: BotContext): void {
-  ctx.session.step = "year";
+  ctx.session.step = "consent";
+  ctx.session.birthDecade = undefined;
   ctx.session.birthYear = undefined;
   ctx.session.birthMonth = undefined;
   ctx.session.birthDate = undefined;
@@ -343,118 +369,7 @@ export function createTetiaBot(token: string): Bot<BotContext> {
 
   bot.command("start", async (ctx) => {
     resetSession(ctx);
-    await askYear(ctx);
-  });
-
-  bot.callbackQuery(/^yp:\d+$/, async (ctx) => {
-    const page = Number(ctx.callbackQuery.data.slice(3));
-    await ctx.answerCallbackQuery();
-    await ctx.editMessageReplyMarkup({ reply_markup: yearKeyboard(page) });
-  });
-
-  bot.callbackQuery(/^y:\d{4}$/, async (ctx) => {
-    const year = Number(ctx.callbackQuery.data.slice(2));
-    const current = new Date().getFullYear();
-    await ctx.answerCallbackQuery();
-    if (year < MIN_YEAR || year > current) return;
-    ctx.session.birthYear = year;
-    await askMonth(ctx);
-  });
-
-  bot.callbackQuery(/^m:\d{1,2}$/, async (ctx) => {
-    const month = Number(ctx.callbackQuery.data.slice(2));
-    await ctx.answerCallbackQuery();
-    if (!ctx.session.birthYear || month < 1 || month > 12) return;
-    ctx.session.birthMonth = month;
-    await askDay(ctx);
-  });
-
-  bot.callbackQuery(/^d:\d{1,2}$/, async (ctx) => {
-    const day = Number(ctx.callbackQuery.data.slice(2));
-    const year = ctx.session.birthYear;
-    const month = ctx.session.birthMonth;
-    await ctx.answerCallbackQuery();
-    if (!year || !month || day < 1 || day > daysInMonth(year, month)) return;
-    ctx.session.birthDate = `${year}-${pad(month)}-${pad(day)}`;
-    if (ctx.session.birthCity && ctx.session.birthTime !== undefined) {
-      await showSummary(ctx);
-      return;
-    }
-    await askTime(ctx);
-  });
-
-  bot.callbackQuery(TIME_UNKNOWN, async (ctx) => {
-    await ctx.answerCallbackQuery();
-    if (!ctx.session.birthDate) return;
-    ctx.session.birthTime = null;
-    await afterTime(ctx);
-  });
-
-  bot.callbackQuery("ok", async (ctx) => {
-    if (ctx.session.submitting) {
-      await ctx.answerCallbackQuery();
-      return;
-    }
-    if (!draftReady(ctx.session)) {
-      await ctx.answerCallbackQuery();
-      await askYear(ctx);
-      return;
-    }
-    ctx.session.submitting = true;
-    await ctx.answerCallbackQuery();
-    try {
-      await ctx.editMessageReplyMarkup({ reply_markup: new InlineKeyboard() });
-    } catch {
-      // Сверка уже без кнопок — запрос всё равно один.
-    }
-    await submit(ctx);
-  });
-
-  bot.callbackQuery("fix", async (ctx) => {
-    await ctx.answerCallbackQuery();
-    if (ctx.session.submitting) return;
-    try {
-      await ctx.editMessageText("Что именно нужно поправить?", { reply_markup: fixKeyboard() });
-    } catch {
-      await ctx.reply("Что именно нужно поправить?", { reply_markup: fixKeyboard() });
-    }
-  });
-
-  bot.callbackQuery("fix:date", async (ctx) => {
-    await ctx.answerCallbackQuery();
-    if (ctx.session.submitting) return;
-    await askYear(ctx, "pick");
-  });
-
-  bot.callbackQuery("fix:time", async (ctx) => {
-    await ctx.answerCallbackQuery();
-    if (ctx.session.submitting) return;
-    await askTime(ctx);
-  });
-
-  bot.callbackQuery("fix:city", async (ctx) => {
-    await ctx.answerCallbackQuery();
-    if (ctx.session.submitting) return;
-    await askCity(ctx);
-  });
-
-  bot.callbackQuery("fix:reset", async (ctx) => {
-    await ctx.answerCallbackQuery();
-    if (ctx.session.submitting) return;
-    resetSession(ctx);
-    await askYear(ctx);
-  });
-
-  bot.callbackQuery("back:year", async (ctx) => {
-    await ctx.answerCallbackQuery();
-    ctx.session.step = "year";
-    await ctx.reply("Выберите год рождения.", { reply_markup: yearKeyboard(0) });
-  });
-
-  bot.callbackQuery("back:month", async (ctx) => {
-    await ctx.answerCallbackQuery();
-    if (!ctx.session.birthYear) return;
-    await askMonth(ctx);
+    await askConsent(ctx);
   });
 
   bot.on("message:video_note", async (ctx) => {
@@ -465,10 +380,105 @@ export function createTetiaBot(token: string): Bot<BotContext> {
     const text = ctx.message.text.trim();
     if (text.startsWith("/")) return;
 
+    if (ctx.session.step === "consent") {
+      if (text !== CONSENT) {
+        await ctx.reply("Нажми «Согласна», дорогая.", { reply_markup: consentKeyboard() });
+        return;
+      }
+      await askDecade(ctx);
+      return;
+    }
+
+    if (ctx.session.step === "decade") {
+      const decadeMatch = /^(\d{4})-е$/.exec(text);
+      const decade = decadeMatch ? Number(decadeMatch[1]) : NaN;
+      const current = new Date().getFullYear();
+      const newest = Math.floor(current / 10) * 10;
+      const oldest = Math.floor(MIN_YEAR / 10) * 10;
+      if (!decadeMatch || decade < oldest || decade > newest || decade % 10 !== 0) {
+        await ctx.reply("Выбери десятилетие кнопкой, дорогая.", { reply_markup: decadeKeyboard() });
+        return;
+      }
+      ctx.session.birthDecade = decade;
+      await askYear(ctx);
+      return;
+    }
+
+    if (ctx.session.step === "year") {
+      if (text === BACK_DECADE) {
+        await ctx.deleteMessage().catch(() => undefined);
+        await askDecade(ctx, "pick");
+        return;
+      }
+      const year = Number(text);
+      const decade = ctx.session.birthDecade;
+      const current = new Date().getFullYear();
+      const start = decade == null ? MIN_YEAR : Math.max(decade, MIN_YEAR);
+      const end = decade == null ? current : Math.min(decade + 9, current);
+      if (decade == null || !/^\d{4}$/.test(text) || year < start || year > end) {
+        await ctx.reply("Выбери год кнопкой, дорогая.", {
+          reply_markup: decade == null ? decadeKeyboard() : yearKeyboard(decade),
+        });
+        return;
+      }
+      ctx.session.birthYear = year;
+      await askMonth(ctx);
+      return;
+    }
+
+    if (ctx.session.step === "month") {
+      if (text === BACK_YEAR) {
+        await ctx.deleteMessage().catch(() => undefined);
+        await askYear(ctx);
+        return;
+      }
+      const monthLabel = text.replace(/^Месяц моего рождения: /, "");
+      const month = MONTHS.indexOf(monthLabel as (typeof MONTHS)[number]) + 1;
+      if (!ctx.session.birthYear || month < 1) {
+        await ctx.reply("Выбери месяц кнопкой, дорогая.", { reply_markup: monthKeyboard() });
+        return;
+      }
+      ctx.session.birthMonth = month;
+      await askDay(ctx);
+      return;
+    }
+
+    if (ctx.session.step === "day") {
+      if (text === BACK_MONTH) {
+        await ctx.deleteMessage().catch(() => undefined);
+        await askMonth(ctx);
+        return;
+      }
+      const day = Number(text);
+      const year = ctx.session.birthYear;
+      const month = ctx.session.birthMonth;
+      if (!year || !month || !/^\d{1,2}$/.test(text) || day < 1 || day > daysInMonth(year, month)) {
+        await ctx.reply("Выбери день кнопкой, дорогая.", {
+          reply_markup: year && month ? dayKeyboard(year, month) : monthKeyboard(),
+        });
+        return;
+      }
+      ctx.session.birthDate = `${year}-${pad(month)}-${pad(day)}`;
+      if (ctx.session.birthCity && ctx.session.birthTime !== undefined) {
+        await showSummary(ctx);
+        return;
+      }
+      await askTime(ctx);
+      return;
+    }
+
     if (ctx.session.step === "time") {
+      if (text === TIME_UNKNOWN_TEXT) {
+        if (!ctx.session.birthDate) return;
+        ctx.session.birthTime = null;
+        await afterTime(ctx);
+        return;
+      }
       const parsed = parseTypedBirthTime(text);
       if (!parsed) {
-        await ctx.reply("Не разобрала цифры, дорогая. Напиши в формате ЧЧ:ММ, например 07:04.");
+        await ctx.reply("Не разобрала цифры, дорогая. Напиши в формате ЧЧ:ММ, например 07:04.", {
+          reply_markup: timeKeyboard(),
+        });
         return;
       }
       ctx.session.birthTime = parsed;
@@ -476,13 +486,58 @@ export function createTetiaBot(token: string): Bot<BotContext> {
       return;
     }
 
+    if (ctx.session.step === "confirm") {
+      if (ctx.session.submitting) return;
+      if (text === CONFIRM_FIX) {
+        ctx.session.step = "fix";
+        await ctx.reply("Что именно нужно поправить?", { reply_markup: fixKeyboard() });
+        return;
+      }
+      if (text !== CONFIRM_YES) {
+        await ctx.reply("Нажми «Да, всё верно. Отправляй помощнику на расчёт» или «Исправить ошибку».", {
+          reply_markup: summaryKeyboard(),
+        });
+        return;
+      }
+      if (!draftReady(ctx.session)) {
+        await askDecade(ctx);
+        return;
+      }
+      ctx.session.submitting = true;
+      await submit(ctx);
+      return;
+    }
+
+    if (ctx.session.step === "fix") {
+      if (ctx.session.submitting) return;
+      if (text === FIX_DATE) {
+        await askDecade(ctx, "pick");
+        return;
+      }
+      if (text === FIX_TIME) {
+        await askTime(ctx);
+        return;
+      }
+      if (text === FIX_CITY) {
+        await askCity(ctx);
+        return;
+      }
+      if (text === FIX_RESET) {
+        resetSession(ctx);
+        await askDecade(ctx);
+        return;
+      }
+      await ctx.reply("Выбери, что поправить, кнопкой.", { reply_markup: fixKeyboard() });
+      return;
+    }
+
     if (ctx.session.step !== "city") {
-      await ctx.reply("Здесь нужно нажать кнопку под предыдущим сообщением, не писать цифры вручную.");
+      await ctx.reply("Здесь нужно нажать кнопку, дорогая.");
       return;
     }
 
     if (text.length < 2) {
-      await ctx.reply("Город слишком короткий. Напишите ближайший крупный город.");
+      await ctx.reply("Город слишком короткий. Напиши ближайший крупный город.");
       return;
     }
     ctx.session.birthCity = text;
