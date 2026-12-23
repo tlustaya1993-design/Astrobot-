@@ -42,7 +42,7 @@ export function normalizeMainSectionMarkdown(text: string): string {
   return out;
 }
 
-const REVEAL_INTERVAL_MS = 32;
+const REVEAL_INTERVAL_MS = 38;
 
 interface AstroMarkdownProps {
   content: string;
