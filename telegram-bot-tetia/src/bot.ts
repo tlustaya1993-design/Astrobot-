@@ -1,14 +1,15 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Bot, InlineKeyboard, InputFile, Keyboard, session, type Context, type SessionFlavor } from "grammy";
-import { requestYearReading } from "./api.js";
+import { recordStart, requestYearReading } from "./api.js";
 
 const WELCOME_PHOTO = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "assets", "tetia-welcome.jpg");
 
 type Step = "consent" | "decade" | "year" | "month" | "day" | "time" | "city" | "confirm" | "fix";
 
 interface SessionData {
-  step: Step;
+  step: Step | "source";
+  tag?: string;
   birthDecade?: number;
   birthYear?: number;
   birthMonth?: number;
@@ -305,6 +306,7 @@ async function submit(ctx: BotContext): Promise<void> {
     apiUrl,
     secret,
     telegramId: from.id,
+    tag: ctx.session.tag,
     username: from.username,
     firstName: from.first_name,
     birthDate: ctx.session.birthDate,
@@ -355,6 +357,7 @@ async function submit(ctx: BotContext): Promise<void> {
 function resetSession(ctx: BotContext): void {
   ctx.session.step = "consent";
   ctx.session.birthDecade = undefined;
+  ctx.session.tag = undefined;
   ctx.session.birthYear = undefined;
   ctx.session.birthMonth = undefined;
   ctx.session.birthDate = undefined;
@@ -368,8 +371,12 @@ export function createTetiaBot(token: string): Bot<BotContext> {
   bot.use(session({ initial: emptySession }));
 
   bot.command("start", async (ctx) => {
+    if (!ctx.from) return;
     resetSession(ctx);
-    await askConsent(ctx);
+    const tag = ctx.match.trim();
+    ctx.session.tag = /^(yt|tt|ig)_[a-z0-9_-]{1,61}$/.test(tag) ? tag : "direct";
+    const [, stored] = await Promise.all([askConsent(ctx), recordStart(ctx.from.id, ctx.session.tag)]);
+    if (stored) ctx.session.tag = stored;
   });
 
   bot.on("message:video_note", async (ctx) => {
@@ -385,7 +392,26 @@ export function createTetiaBot(token: string): Bot<BotContext> {
         await ctx.reply("Нажми «Согласна», дорогая.", { reply_markup: consentKeyboard() });
         return;
       }
+      if (!ctx.session.tag || ctx.session.tag === "direct") {
+        ctx.session.step = "source";
+        await ctx.reply("Дорогая, а где ты меня нашла?", {
+          reply_markup: new Keyboard().text("TikTok").text("YouTube").text("Instagram")
+            .row().text("Пропустить").resized().oneTime(),
+        });
+        return;
+      }
       await askDecade(ctx);
+      return;
+    }
+
+    if (ctx.session.step === "source") {
+      const source = new Map([["TikTok","tt_manual"],["YouTube","yt_manual"],["Instagram","ig_manual"]]).get(text);
+      if (source) {
+        ctx.session.tag = source;
+        await Promise.all([recordStart(ctx.from.id, source), askDecade(ctx)]);
+      } else {
+        await askDecade(ctx);
+      }
       return;
     }
 

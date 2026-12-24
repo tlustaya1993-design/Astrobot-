@@ -12,6 +12,7 @@ import admin from "../../routes/admin.js";
 import users from "../../routes/users.js";
 import tetia from "../../routes/integrations/tetia.js";
 import { ensureYearReadingFootnote } from "../tetia-intake.js";
+import { tetiaReportQuery } from "../tetia-visits.js";
 import { canAffordRequest, getQuotaSummary } from "../billing-policy.js";
 import { commitMessageSend, compensateMessageCharge, InsufficientBalanceError } from "../billing-ledger.js";
 import { mergeAnonymousSessionInto } from "../merge-anonymous-session.js";
@@ -173,6 +174,25 @@ describe("profile-specific free units", () => {
     expect(charge.paidUnits).toBe(0);
     await request(tetia, "/tetia-onboarding", "", payload);
     expect(await request(users, "/me", owner.sessionId)).toMatchObject({ freeLimit: 3, freeRemaining: 0 });
+  });
+
+  it("counts unique first starts, manual sources and net paid orders by campaign", async () => {
+    const start = (id: string, tag: string) => request(tetia, "/tetia-start", "", {telegram_id: id, tag});
+    expect(await start("801","bad tag")).toEqual({tag:"direct"});
+    expect(await start("801","tt_manual")).toEqual({tag:"tt_manual"});
+    expect(await start("802","yt_slo2027")).toEqual({tag:"yt_slo2027"});
+    expect(await start("802","ig_other")).toEqual({tag:"yt_slo2027"});
+    const data = {telegram_id:"802", birth_date:"1991-03-14", birth_time:null, birth_city:"Москва"};
+    await request(tetia,"/tetia-onboarding","",data);
+    await request(tetia,"/tetia-onboarding","",data);
+    await pool!.query("UPDATE tetia_visits SET opened_at=now() WHERE tag='yt_slo2027'");
+    await pool!.query(`INSERT INTO payments(session_id,provider_payment_id,app_payment_id,package_code,credits_granted,amount_rub,status,refunded_at)
+      SELECT session_id, 'visit'||n, 'app'||n,'test',1,'150',
+        CASE WHEN n=4 THEN 'pending' ELSE 'succeeded' END, CASE WHEN n=3 THEN now() END
+      FROM users CROSS JOIN generate_series(1,4) n WHERE telegram_id='802'`);
+    const {rows} = await db.execute(tetiaReportQuery(["admin@example.org"],new Date(0),new Date(Date.now()+60000)));
+    expect(rows).toContainEqual({tag:"yt_slo2027",starts:1,issued:1,opened:1,buyers:1,revenue:300});
+    expect(rows).toContainEqual({tag:"tt_manual",starts:1,issued:0,opened:0,buyers:0,revenue:0});
   });
 
   it("restores legacy and web cohorts without overriding an existing profile", async () => {

@@ -57,6 +57,15 @@ async function applySchemaPatches(pool: Pool): Promise<void> {
     ADD COLUMN IF NOT EXISTS skip_intro_popups boolean NOT NULL DEFAULT false
   `);
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS intro_conversation_id integer`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS tetia_visits (
+    visitor text PRIMARY KEY,
+    tag text NOT NULL,
+    started_at timestamptz NOT NULL DEFAULT now(),
+    conversation_id integer UNIQUE,
+    issued_at timestamptz,
+    opened_at timestamptz
+  )`);
+  await pool.query(`CREATE INDEX IF NOT EXISTS tetia_visits_started ON tetia_visits(started_at)`);
   // Early Tetia signups inherited the legacy quota. Only change their initial reading.
   const tetia = await pool.query(`
     WITH corrected AS (

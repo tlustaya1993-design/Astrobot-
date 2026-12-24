@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { tetiaReportQuery } from "../lib/tetia-visits.js";
 import { Router, type IRouter } from "express";
 import { and, eq, sql } from "drizzle-orm";
 import { db, pool, paymentsTable, usersTable, conversations, messages } from "@workspace/db";
@@ -222,7 +223,9 @@ router.get("/finance", async (req, res) => {
 
   const { rows } = await db.execute<AudienceRow>(audienceReportQuery(parseAdminEmails(), from, to));
   res.set("Cache-Control", "no-store");
-  res.json({ ok: true, ...financeReport(rows) });
+  const visits = await db.execute(tetiaReportQuery(parseAdminEmails(), from, to))
+    .catch(() => null);
+  res.json({ ok: true, ...financeReport(rows), tetiaVisits: visits?.rows });
 });
 
 function startOfMoscowDay(now = new Date()): Date {

@@ -255,6 +255,11 @@ router.get("/conversations/:id", async (req, res) => {
     .where(eq(messages.conversationId, id))
     .orderBy(messages.createdAt);
   res.json({ ...conv, messages: msgs });
+  if (conv.title === "2027") {
+    await db.execute(sql`UPDATE tetia_visits SET opened_at = now()
+      WHERE conversation_id = ${id} AND opened_at IS NULL`)
+      .catch(() => logger.warn("Tetia open tracking unavailable"));
+  }
 });
 
 router.delete("/conversations/:id", async (req, res) => {

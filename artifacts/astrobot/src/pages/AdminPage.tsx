@@ -92,6 +92,7 @@ type AudienceRow = {
 };
 
 type AdminFinance = {
+  tetiaVisits?: Array<{tag: string; starts: number; issued: number; opened: number; buyers: number; revenue: number}>;
   revenue: number;
   refunded: number;
   paymentsCount: number;
@@ -163,6 +164,42 @@ function AudienceTable({ title, rows, columns }: {
   );
 }
 
+const platforms: Record<string, string> = { yt: "YouTube", tt: "TikTok", ig: "Instagram" };
+function TetiaVisits({ rows }: { rows: NonNullable<AdminFinance["tetiaVisits"]> }) {
+  const [campaign, setCampaign] = useState("slo2027");
+  return <section className="rounded-lg border border-border p-3 space-y-3">
+    <h3 className="font-semibold">Тётя · Источники и ролики</h3>
+    <p className="text-xs text-muted-foreground">Первый запуск бота за выбранный период. Покупки учитываются с момента запуска по сегодня, без возвратов. Повторные запуски не меняют источник.</p>
+    {rows.length ? <div className="overflow-x-auto">
+      <table className="w-full text-sm text-right whitespace-nowrap">
+        <thead><tr>{["Источник", "Запустили", "Выдано", "Открыли", "Покупатели", "Выручка"].map(label =>
+          <th className="px-2 py-1 first:text-left" key={label}>{label}</th>)}</tr></thead>
+        <tbody>{rows.map(row => {
+          const code = row.tag.slice(0, 2);
+          const slug = row.tag.slice(3);
+          const label = slug === "profile" ? "профиль" : slug === "manual" ? "по ответу" : slug;
+          return <tr key={row.tag} className="border-t border-border">
+            <th className="text-left px-2 py-2 font-medium">{platforms[code] ? platforms[code] + " · " + label : "Без метки"}</th>
+            {[row.starts,row.issued,row.opened,row.buyers,fmtRub(row.revenue)].map((value,i)=><td key={i} className="px-2">{value}</td>)}
+          </tr>;
+        })}</tbody>
+      </table>
+    </div> : <p className="text-sm">За этот период запусков пока нет.</p>}
+    <details className="text-sm">
+      <summary className="cursor-pointer">Ссылки на бота для ролика</summary>
+      <label className="block my-2">Код ролика
+        <input className="ml-2 border rounded bg-background px-2 py-1" value={campaign} maxLength={61}
+          onChange={e=>setCampaign(e.target.value.toLowerCase().trim())}/>
+      </label>
+      {/^[a-z0-9_-]+$/.test(campaign) && !["profile","manual"].includes(campaign)
+        ? Object.entries(platforms).map(([code, name])=><label key={code} className="block my-2">{name}
+          <input readOnly className="block w-full bg-background rounded border p-2" onFocus={e=>e.target.select()}
+            value={`https://t.me/tetia_astro_bot?start=${code}_${campaign}`}/></label>)
+        : <p>Используй латиницу, цифры, дефис или подчёркивание. Коды profile и manual заняты.</p>}
+    </details>
+  </section>;
+}
+
 function AudienceReport({ finance }: { finance: AdminFinance }) {
   const { audience } = finance;
   const total = audience?.find(row => row.segment === "total");
@@ -187,6 +224,8 @@ function AudienceReport({ finance }: { finance: AdminFinance }) {
       <p className="text-xs text-muted-foreground">
         Прежний итог (только succeeded): платежей — {finance.paymentsCount}, возвратов на {fmtRub(finance.refunded)}, после возвратов — {fmtRub(finance.revenue)}.
       </p>
+      {finance.tetiaVisits ? <TetiaVisits rows={finance.tetiaVisits} /> :
+        <p className="text-sm text-muted-foreground">Статистика источников Тёти временно недоступна.</p>}
       {audience && total ? (
         <>
           <AudienceTable title="Платежи и возвраты" rows={audience} columns={[
@@ -312,7 +351,7 @@ export default function AdminPage() {
     setStatusLoading(true);
     try {
       const res = await fetch("/api/admin/status", { headers: getAuthHeaders() });
-      const payload = (await res.json()) as { ok?: boolean; overall?: ServiceStatus; checks?: ServiceCheck[] };
+      const payload = (await res.json()) as { ok?: boolean; error?: string; overall?: ServiceStatus; checks?: ServiceCheck[] };
       if (!res.ok || !payload.ok) {
         noteAccess(res, payload);
         throw new Error();
@@ -355,6 +394,7 @@ export default function AdminPage() {
         refunded: payload.refunded ?? 0,
         paymentsCount: payload.paymentsCount ?? 0,
         audience: payload.audience,
+        tetiaVisits: payload.tetiaVisits,
       });
     } catch (err) {
       if (!controller.signal.aborted) {

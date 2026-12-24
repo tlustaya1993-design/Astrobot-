@@ -13,6 +13,7 @@ import {
   parseBirthTime,
 } from "../../lib/tetia-intake.js";
 import { generateTetiaYearReading } from "../../lib/tetia-year-reading.js";
+import { trackTetia } from "../../lib/tetia-visits.js";
 
 const router: IRouter = Router();
 
@@ -65,6 +66,14 @@ function optionalText(raw: unknown, max: number): string | null {
   return s.slice(0, max);
 }
 
+router.post("/tetia-start", async (req, res) => {
+  if (!authorized(req)) return void res.status(401).json({ success: false });
+  const id = normalizeTelegramId(req.body?.telegram_id);
+  if (!id) return void res.status(400).json({ success: false });
+  const tag = await trackTetia(id, req.body.tag);
+  res.json({ tag });
+});
+
 router.post("/tetia-onboarding", async (req, res) => {
   if (!process.env.BOT_API_SECRET?.trim()) {
     res.status(503).json({
@@ -103,6 +112,7 @@ router.post("/tetia-onboarding", async (req, res) => {
       .limit(1);
 
     if (existing?.introConversationId) {
+      await trackTetia(telegramId, req.body.tag, existing.introConversationId);
       res.json({
         success: true,
         redirect_url: redirectUrl(req, existing.sessionId, existing.introConversationId),
@@ -157,6 +167,7 @@ router.post("/tetia-onboarding", async (req, res) => {
     const profile = user;
 
     if (profile.introConversationId) {
+      await trackTetia(telegramId, req.body.tag, profile.introConversationId);
       res.json({
         success: true,
         redirect_url: redirectUrl(req, profile.sessionId, profile.introConversationId),
@@ -193,6 +204,7 @@ router.post("/tetia-onboarding", async (req, res) => {
       return created.id;
     });
 
+    await trackTetia(telegramId, req.body.tag, conversationId);
     res.json({
       success: true,
       redirect_url: redirectUrl(req, profile.sessionId, conversationId),
