@@ -57,6 +57,25 @@ async function applySchemaPatches(pool: Pool): Promise<void> {
     ADD COLUMN IF NOT EXISTS skip_intro_popups boolean NOT NULL DEFAULT false
   `);
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS intro_conversation_id integer`);
+  // Early Tetia signups inherited the legacy quota. Only change their initial reading.
+  const tetia = await pool.query(`
+    WITH corrected AS (
+      UPDATE users SET free_requests_limit = 3
+      WHERE source = 'tetia' AND free_requests_limit IS NULL
+        AND intro_conversation_id IS NOT NULL
+      RETURNING intro_conversation_id
+    ), notes AS (
+      UPDATE messages m
+      SET content = regexp_replace(m.content, '(?<![0-9])5[[:space:]]+бесплатных[[:space:]]+запросов', '3 бесплатных запроса', 'g')
+      FROM corrected c
+      WHERE m.id = (SELECT id FROM messages WHERE conversation_id = c.intro_conversation_id ORDER BY id LIMIT 1)
+        AND m.role = 'assistant'
+        AND m.content ~ '5[[:space:]]+бесплатных[[:space:]]+запросов'
+      RETURNING m.id
+    )
+    SELECT (SELECT count(*) FROM corrected) AS profiles, count(*) AS notes FROM notes
+  `);
+  console.info("[db] Tetia quota correction", JSON.stringify(tetia.rows[0]));
   await pool.query(`
     CREATE UNIQUE INDEX IF NOT EXISTS users_telegram_id_uidx ON users (telegram_id)
   `);

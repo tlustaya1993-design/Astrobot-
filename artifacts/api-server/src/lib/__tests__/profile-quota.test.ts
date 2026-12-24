@@ -61,6 +61,11 @@ beforeAll(async () => {
   // Recreate the previous schema after checking that bootstrap provided the column.
   await pool!.query("ALTER TABLE users DROP COLUMN free_requests_limit");
   await pool!.query("INSERT INTO users (session_id, requests_used, requests_balance) VALUES ('old', 4, 12)");
+  await pool!.query(`INSERT INTO conversations (session_id, title) VALUES ('old-tetia', '2027')`);
+  await pool!.query(`INSERT INTO users (session_id, source, intro_conversation_id, requests_used, requests_balance)
+    SELECT session_id, 'tetia', id, 1, 8 FROM conversations WHERE session_id = 'old-tetia'`);
+  await pool!.query(`INSERT INTO messages (conversation_id, role, content)
+    SELECT id, 'assistant', 'Доступны 5 бесплатных запросов.' FROM conversations WHERE session_id = 'old-tetia'`);
   await runDbMigrations(pool!);
 }, 30_000);
 
@@ -70,6 +75,13 @@ afterAll(async () => {
 });
 
 describe("profile-specific free units", () => {
+  it("corrects the legacy Tetia quota and saved note without resetting usage or payments", async () => {
+    const owner = await profile("old-tetia");
+    expect(owner).toMatchObject({ freeRequestsLimit: 3, requestsUsed: 1, requestsBalance: 8 });
+    expect(getQuotaSummary(owner).freeRemaining).toBe(2);
+    const note = await pool!.query("SELECT content FROM messages WHERE conversation_id = $1", [owner.introConversationId]);
+    expect(note.rows[0].content).toBe("Доступны 3 бесплатных запроса.");
+  });
   it("keeps old usage, paid balance and configured allowance through migration", async () => {
     const old = await profile("old");
     expect(old).toMatchObject({ freeRequestsLimit: null, requestsUsed: 4, requestsBalance: 12 });
