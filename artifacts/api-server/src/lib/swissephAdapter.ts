@@ -7,7 +7,7 @@
  * and the route layer returns a controlled error to the client.
  */
 
-import { createRequire, type NodeRequire } from "module";
+import { createRequire } from "module";
 import path from "path";
 import fs from "fs";
 import { execSync } from "child_process";
@@ -24,11 +24,11 @@ function requireBaseForCreateRequire(): string {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-let _require: NodeRequire | null = null;
+let _require: NodeJS.Require | null = null;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let _swe: any = null;
 
-function findEphePath(req: NodeRequire): string | null {
+function findEphePath(req: NodeJS.Require): string | null {
   const candidates: string[] = [];
   try {
     candidates.push(

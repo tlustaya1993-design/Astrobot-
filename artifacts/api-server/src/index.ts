@@ -82,7 +82,12 @@ async function attachFullApplication(root: Express): Promise<void> {
         if (getDbInitStatus() !== "pending") startPendingRecovery();
         else setTimeout(waitForSchema, 2000).unref();
       };
-      waitForSchema();
+      // During a rolling upgrade, earlier instances may not send heartbeats.
+      if (process.env.CHAT_RECOVERY_DISABLED === "true") {
+        logger.warn({ event: "billing.recovery_disabled" }, "Pending recovery paused for rollout");
+      } else {
+        waitForSchema();
+      }
     } else {
       logger.warn(
         { env: db.getDatabaseConnectionDiagnostics().env },

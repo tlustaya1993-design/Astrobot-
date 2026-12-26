@@ -6,7 +6,7 @@
  */
 import { pool, runDbMigrations } from "@workspace/db";
 
-async function waitForDb(maxRetries = 10, delayMs = 3000): Promise<void> {
+async function waitForDb(pool: NonNullable<typeof import("@workspace/db").pool>, maxRetries = 10, delayMs = 3000): Promise<void> {
   for (let i = 0; i < maxRetries; i++) {
     try {
       await pool.query("SELECT 1");
@@ -20,12 +20,12 @@ async function waitForDb(maxRetries = 10, delayMs = 3000): Promise<void> {
   throw new Error("Database not ready after max retries");
 }
 
-if (!process.env.DATABASE_URL) {
-  console.error("DATABASE_URL not set, skipping migrations");
-  process.exit(0);
+if (!pool) {
+  console.error("Database connection missing, cannot migrate");
+  process.exit(1);
 }
 
-await waitForDb();
+await waitForDb(pool);
 await runDbMigrations(pool);
 console.log("Migrations complete!");
 await pool.end();

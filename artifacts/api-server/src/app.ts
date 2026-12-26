@@ -64,6 +64,10 @@ export function configureApp(app: Express): void {
     next();
   });
 
+  if (process.env.ASTROBOT_STAGING === "1") {
+    app.use(["/api/billing/payments", "/api/integrations", "/api/support", "/api/auth/yandex"],
+      (_req, res) => { res.sendStatus(403); });
+  }
   app.use("/api", router);
 
   if (process.env.NODE_ENV !== "production") {

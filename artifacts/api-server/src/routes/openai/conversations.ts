@@ -568,7 +568,10 @@ router.post("/conversations/:id/messages", async (req, res) => {
   if (plan.isSolar) {
     try {
       forecast = solarPeriod(selected, plan);
-    } catch {
+    } catch (error) {
+      const validation = error instanceof Error && /^Invalid solar (return$|position|aspects)/.test(error.message);
+      logger.warn({ event: validation ? "chart.validation_failed" : "chart.unavailable", method: "solar" },
+        "Solar calculation rejected");
       throw new CalculationUnavailable();
     }
   }
@@ -697,6 +700,13 @@ router.post("/conversations/:id/messages", async (req, res) => {
     // Keep heartbeat alive. Only validated, committed output may leave the server.
     const limitation = plan.limited ? "Доступен только рассчитанный разбор без календаря событий, лунара и точных дат транзитов.\n\n" : "";
 
+    const started = performance.now();
+    const metrics = {
+      calculationId: ctx.calculationId, method: ctx.method,
+      provider: hasAnthropicProvider() ? (isOpenRouterProvider() ? "openrouter" : "anthropic") : "openai",
+      model: hasAnthropicProvider() ? ANTHROPIC_CHAT_MODEL : (process.env.OPENAI_CHAT_MODEL || "gpt-4o-mini"),
+      generationMs: 0, validationMs: 0, saveMs: 0, finish: "missing",
+    };
     let aiAttempt = 0;
     let exhaustedRetries = false;
 
@@ -721,6 +731,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
               for await (const event of stream) {
                 if (event.type === "message_stop") stopped = true;
                 if (event.type === "message_delta") {
+                  metrics.finish = event.delta.stop_reason ?? "missing";
                   completed = event.delta.stop_reason === "end_turn" || event.delta.stop_reason === "stop_sequence";
                 }
                 if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
@@ -737,6 +748,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
               }, aiAttempt, provider.signal);
 
               for await (const chunk of stream) {
+                metrics.finish = chunk.choices?.[0]?.finish_reason ?? metrics.finish;
                 if (chunk.choices?.[0]?.finish_reason === "stop") completed = true;
                 const delta = chunk.choices?.[0]?.delta?.content;
                 if (typeof delta === "string" && delta.length > 0) {
@@ -767,10 +779,16 @@ router.post("/conversations/:id/messages", async (req, res) => {
           deadline = setTimeout(() => provider.abort(), 10 * 60_000);
         })]);
       } finally {
+        metrics.generationMs = Math.round(performance.now() - started);
         clearTimeout(deadline);
         clearInterval(heartbeat);
       }
-      checkAnswer(fullResponse, evidence);
+      const checking = performance.now();
+      try {
+        checkAnswer(fullResponse, evidence);
+      } finally {
+        metrics.validationMs = Math.round(performance.now() - checking);
+      }
       fullResponse = unknownTimePreface + limitation + fullResponse;
       const safetyNotes = safetyNotesForAnswer(normalizedContent, fullResponse);
       if (safetyNotes) {
@@ -778,6 +796,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
       }
 
       const completedContext = { ...ctx, status: "complete" as const };
+      const saving = performance.now();
       const userMessageId = messageCharge.messageId;
       try {
         await db.transaction(async tx => {
@@ -793,6 +812,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
             lastHookTopic: extractLastHookTopic(fullResponse),
           }).where(eq(conversations.id, id));
         });
+        metrics.saveMs = Math.round(performance.now() - saving);
         messageCharge = null; // Delivery failure must not refund an already saved answer.
       } catch (persistErr) {
         logger.error(
@@ -802,6 +822,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
         throw persistErr;
       }
 
+      logger.info({ ...metrics, event: "chat.saved", retries: aiAttempt, clientDisconnected }, "Verified response saved");
       if (sessionId && fullResponse && !contactProfile && !plan.retry) {
         extractAndSaveMemories(sessionId, normalizedContent).catch(() => {});
       }
@@ -816,7 +837,10 @@ router.post("/conversations/:id/messages", async (req, res) => {
       const userFacingMessage = err instanceof UnverifiedAnswer ? "Ответ не прошёл сверку с картой. Попробуйте уточнить вопрос." : rawErrMessage === "Incomplete generation"
         ? "Ответ не завершён. Попробуйте сократить запрос или разделить его на части."
         : "Ответ не удалось завершить. Попробуйте ещё раз.";
-      logger.error({ errorType: err instanceof Error ? err.name : "unknown", aiAttempt }, "Chat streaming error");
+      const event = err instanceof UnverifiedAnswer ? "chat.answer_rejected"
+        : rawErrMessage === "Incomplete generation" || provider.signal.aborted ? "chat.incomplete"
+        : exhaustedRetries ? "chat.rate_limit" : "chat.generation_failed";
+      logger.error({ ...metrics, event, retries: aiAttempt }, "Chat streaming error");
       const streamErrCtx = {
         endpoint: `POST /conversations/${id}/messages`,
         sessionId,

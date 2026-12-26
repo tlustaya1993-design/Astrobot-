@@ -119,13 +119,14 @@ export function getLogicalBackupSchedulerStatus() {
   };
 }
 
-export async function runLogicalBackupOnce(db: Pool = pool): Promise<{
+export async function runLogicalBackupOnce(db: Pool | null = pool): Promise<{
   ok: boolean;
   key?: string;
   bytes?: number;
   counts?: Record<string, number>;
   error?: string;
 }> {
+  if (!db) return { ok: false, error: "Database not configured" };
   const storage = resolveBackupStorage();
   if (!storage) {
     return { ok: false, error: `Object storage not configured (${describeBackupStorage()})` };

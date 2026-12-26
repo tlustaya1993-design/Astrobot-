@@ -92,7 +92,7 @@ export async function findLatestLogicalBackupKey(): Promise<{
   );
   const keys = (listed.Contents || [])
     .map((o) => o.Key)
-    .filter((k): k is string => Boolean(k) && k.endsWith(".json.gz"))
+    .filter((k): k is string => typeof k === "string" && k.endsWith(".json.gz"))
     .sort();
   const key = keys[keys.length - 1];
   if (!key) return null;

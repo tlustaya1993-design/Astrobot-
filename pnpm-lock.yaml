@@ -181,6 +181,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 25.5.0
+      '@types/pg':
+        specifier: ^8.18.0
+        version: 8.20.0
       esbuild:
         specifier: ^0.27.3
         version: 0.27.3
@@ -630,6 +633,10 @@ importers:
       '@anthropic-ai/sdk':
         specifier: ^0.68.0
         version: 0.68.0(zod@4.3.6)
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 25.5.0
 
   lib/integrations-openai-ai-react: {}
 
@@ -644,6 +651,10 @@ importers:
       p-retry:
         specifier: ^7.1.1
         version: 7.1.1
+    devDependencies:
+      '@types/node':
+        specifier: 'catalog:'
+        version: 25.5.0
 
   scripts:
     devDependencies:
