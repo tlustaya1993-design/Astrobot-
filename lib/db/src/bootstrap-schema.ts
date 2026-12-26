@@ -4,7 +4,7 @@ import type { Pool } from "pg";
  * Idempotent baseline schema for empty Postgres.
  * Historically prod used drizzle-kit push (preDeploy); runDbMigrations only ALTERed columns.
  */
-export async function ensureBootstrapSchema(pool: Pool): Promise<void> {
+export async function ensureBootstrapSchema(pool: Pick<Pool, "query">): Promise<void> {
   await pool.query(`CREATE TABLE IF NOT EXISTS users (
     id serial PRIMARY KEY,
     session_id text NOT NULL UNIQUE,
@@ -211,7 +211,7 @@ export async function ensureBootstrapSchema(pool: Pool): Promise<void> {
 }
 
 /** For logs / readiness: which core tables exist. */
-export async function listPublicTables(pool: Pool): Promise<string[]> {
+export async function listPublicTables(pool: Pick<Pool, "query">): Promise<string[]> {
   const result = await pool.query<{ table_name: string }>(`
     SELECT table_name
     FROM information_schema.tables
