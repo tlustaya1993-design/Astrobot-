@@ -5,7 +5,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { eq } from "drizzle-orm";
 import type { IRouter, Request, Response } from "express";
 import {
-  conversations, db, ensureBootstrapSchema, pool, runDbMigrations, usersTable,
+  conversations, messages, db, ensureBootstrapSchema, pool, runDbMigrations, usersTable,
 } from "@workspace/db";
 import billing from "../../routes/billing.js";
 import admin from "../../routes/admin.js";
@@ -170,8 +170,14 @@ describe("profile-specific free units", () => {
         { session_id: "restored-old", requests_balance: 6, requests_used: 1 },
         { session_id: "restored-web", free_requests_limit: 3, requests_used: 2 },
         { session_id: "old", free_requests_limit: 3 },
+      ], conversations: [{id:901,session_id:"restored-old",title:"restore-context"}],
+      messages: [
+        {conversation_id:901,role:"user",content:"legacy"},
+        {conversation_id:901,role:"assistant",content:"restored scoped",chat_context:{subject:"subject:self",method:"solar",year:2027,status:"complete"}},
       ] },
     });
+    const [restored] = await db.select().from(messages).where(eq(messages.content, "restored scoped"));
+    expect(restored.chatContext).toMatchObject({subject:"subject:self",year:2027,status:"complete"});
     expect(getQuotaSummary(await profile("restored-old"))).toMatchObject({ freeLimit: 7, remaining: 12 });
     expect(getQuotaSummary(await profile("restored-web"))).toMatchObject({ freeLimit: 3, remaining: 1 });
     expect(await profile("old")).toMatchObject({ freeRequestsLimit: null, requestsUsed: 4, requestsBalance: 12 });

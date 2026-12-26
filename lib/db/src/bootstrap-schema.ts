@@ -86,6 +86,7 @@ export async function ensureBootstrapSchema(pool: Pool): Promise<void> {
     role text NOT NULL,
     content text NOT NULL,
     message_type text DEFAULT 'chat',
+    chat_context jsonb,
     created_at timestamptz NOT NULL DEFAULT now()
   )`);
 

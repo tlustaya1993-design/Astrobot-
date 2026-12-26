@@ -1,0 +1,115 @@
+import { describe, expect, it } from "vitest";
+import type { Message } from "@workspace/db";
+import { checkAnswer, UnverifiedAnswer } from "../answer-check.js";
+import { contextText, dialogue, personalMemory, scopedHistory } from "../chat-context.js";
+import { forecastRequest, solarPeriod } from "../forecast.js";
+import { calcNatalChart } from "../astrology.js";
+import { detectInvitationHookTail } from "../follow-up-chips-llm.js";
+
+const profile = { birthDate: "1993-11-16", birthTime: "12:00", birthLat: 51.48, birthLng: 0 };
+const period = solarPeriod(profile, forecastRequest("соляр на 2027"));
+const facts = { period, solar: period.chart, natal: calcNatalChart("1993-11-16", "12:00", 51.48, 0) };
+const legacy = [
+  { role: "user", content: "Соляр 2026–2027" },
+  {
+    role: "assistant",
+    content:
+      "1. Важно составить бюджет.\n2. Есть варианты сохранить отношения.\nСолнце в Тельце. Соляр с 14 мая.",
+  },
+] as Message[];
+
+describe("dialogue boundaries", () => {
+  it.each([
+    "Почему ты так считаешь?",
+    "Расскажи подробнее",
+    "А что насчёт денег?",
+    "Что ты имел в виду во втором пункте?",
+    "Продолжай",
+    "Да",
+    "А если я не хочу разводиться?",
+    "Ты ошибся, пересчитай",
+    "А что с карьерой весной?",
+    "А что будет в апреле?",
+  ])("inherits a confirmed interval: %s", (q) => {
+    const messages = dialogue(scopedHistory(legacy, "subject:self", false), q);
+    expect(messages.at(-1)?.content).toBe(q);
+    expect(messages.find((m) => m.role === "assistant")?.content).toContain(
+      "2. Есть варианты сохранить отношения.",
+    );
+    expect(JSON.stringify(messages)).not.toMatch(/Тельце|14 мая/);
+    expect(forecastRequest(q, ["Соляр 2026–2027"])).toMatchObject({ method: "solar", year: 2026 });
+    expect(forecastRequest(q, Array(50).fill("далее"), { method: "solar", year: 2027 })).toMatchObject({
+      method: "solar",
+      year: 2027,
+    });
+  });
+  it.each([
+    "Мне 33 года",
+    "Мой доход составлял 180 000 рублей",
+    "В 2027 году хочу купить квартиру",
+    "Мы с мужем вместе 10 лет",
+    "У меня двое детей",
+    "Я хочу запустить собственный продукт",
+    "Мой муж родился 28 августа",
+    "Мне интересна астрология",
+  ])("keeps personal context: %s", (text) => {
+    expect(contextText(text, "user")).toBe(text);
+    expect(personalMemory(text)).toContain(text);
+  });
+  it("keeps intro interpretations while quarantining untrusted facts", () => {
+    expect(dialogue([legacy[1]], "Да").map((m) => m.role)).toEqual(["user", "assistant", "user"]);
+    expect(personalMemory("Меркурий в Близнецах. Мне 33 года.")).toContain("33");
+    expect(personalMemory("Меркурий в Близнецах. Мне 33 года.")).not.toContain("Близнецах");
+    expect(scopedHistory(legacy, "subject:contact:3", true)).toEqual([]);
+    expect(detectInvitationHookTail("Разбор.\n\nЕсли хочешь, могу посмотреть карьеру.")).toBe(true);
+  });
+  it("distinguishes calendar, ambiguous, unsupported and mixed requests", () => {
+    for (const text of [
+      "Рассчитай соляр",
+      "Что меня ждёт в следующем году?",
+      "Прогноз на календарный 2027 год",
+      "А что будет в апреле?",
+    ])
+      expect(() => forecastRequest(text)).toThrow();
+    expect(forecastRequest("Лунар").lunar).toBe(true);
+    expect(forecastRequest("Мой натал и лунар")).toMatchObject({ lunar: false, limited: true });
+    expect(forecastRequest("Транзиты без точных дат")).toMatchObject({
+      method: "transits",
+      unavailable: false,
+    });
+    expect(forecastRequest("Прогрессии", [], { method: "solar", year: 2027 }).isSolar).toBe(false);
+    expect(forecastRequest("Солнечная дуга").method).toBe("arc");
+  });
+});
+describe("output is verified independently of input", () => {
+  it.each([
+    "Солнце в Тельце",
+    "Меркурий в Близнецах",
+    "Венера в Овне",
+    "Соляр с 14 мая 2027 по 14 мая 2028",
+    "Соляр с 16 ноября 2027 до 14 мая 2028",
+    "Соляр 2026–2027",
+    "Солнце в 5-м доме",
+    "Я пересчитал карту.",
+    "Точный аспект Марса 12 февраля",
+    "Транзит 14.02.2027",
+  ])("rejects %s", (line) => {
+    expect(() => checkAnswer(line, facts)).toThrow(UnverifiedAnswer);
+  });
+  it("rejects a claim about a different subject", () => {
+    expect(() => checkAnswer("У мужа Солнце в Скорпионе", facts)).toThrow(UnverifiedAnswer);
+    expect(() =>
+      checkAnswer("Ваше Солнце в Скорпионе", {
+        ...facts,
+        contact: true,
+        owner: calcNatalChart("1993-05-14", "12:00", 51.48, 0),
+      }),
+    ).toThrow(UnverifiedAnswer);
+  });
+  it("allows grounded claims, personal quantities and alternatives", () => {
+    expect(() =>
+      checkAnswer("Соляр 2027–2028. Солнце в Скорпионе в 6-м доме. Бюджет 180 000 рублей.", facts),
+    ).not.toThrow();
+    expect(() => checkAnswer("Меркурий в Скорпионе. Венера в Стрельце.", facts)).not.toThrow();
+  });
+});

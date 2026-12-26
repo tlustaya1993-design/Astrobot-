@@ -1,3 +1,4 @@
+import { beginChatRequest } from "@/lib/chat-request";
 import React, { createContext, useCallback, useContext, useState } from "react";
 import { useLocation } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
@@ -154,6 +155,7 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
     setIsStreaming(true);
     setStreamingConversationId(targetId ?? null);
 
+    let delivery: Awaited<ReturnType<typeof beginChatRequest>> | undefined;
     let hadSendError = false;
     let requestTimeout: ReturnType<typeof setTimeout> | null = null;
     const controller = new AbortController();
@@ -192,6 +194,8 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
       // null explicitly selects self. Older clients may omit the field.
       body.contactId = contactId ?? null;
 
+      delivery = await beginChatRequest(sessionId, targetId, body);
+      body.requestId = delivery.id;
       let res!: Response;
       let htmlRetryCount = 0;
       const MAX_HTML_RETRIES = 2;
@@ -209,6 +213,7 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
         clearRequestTimeout();
 
         if (!res.ok) {
+          if (res.status >= 400 && res.status < 500 && res.status !== 409) delivery.finish();
           const raw = await res.text();
           const isHtml = raw.trimStart().startsWith("<!");
 
@@ -375,10 +380,12 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
       commitMsg(assistantMsg);
 
       if (streamError) {
+        delivery.finish();
         throw new Error(streamError);
       }
 
       if (!receivedDone) throw new Error("Соединение прервано. Ответ не завершён.");
+      delivery.finish();
       setFailureCount(0);
       recordChatAiSuccess(getSessionId());
       queryClient.invalidateQueries({ queryKey: getGetOpenaiConversationQueryKey(targetId) });
@@ -390,6 +397,19 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
         typeof (error as { code?: unknown })?.code === "number"
           ? (error as { code: number }).code
           : undefined;
+      if (targetId && delivery) {
+        const key = getGetOpenaiConversationQueryKey(targetId);
+        await queryClient.invalidateQueries({ queryKey: key });
+        const saved = queryClient.getQueryData<{ messages: { requestId?: string; status?: string; role: string }[] }>(key)
+          ?.messages.find(m => m.requestId === delivery?.id && m.role === "user");
+        if (saved?.status === "failed") delivery.finish();
+        if (saved?.status && saved.status !== "failed") {
+          if (saved.status !== "pending") delivery.finish();
+          setLocalMessages(prev => prev.filter(m => m.id !== streamingAssistantId && m.id !== tempUserMsg.id));
+          queryClient.invalidateQueries({ queryKey: getGetMeQueryKey() });
+          return targetId;
+        }
+      }
       const message = userFacingChatError(error);
       const isRateLimit = errorCode === 429;
       const noPrefix = isRateLimit || errorCode === 413 || errorCode === 500;

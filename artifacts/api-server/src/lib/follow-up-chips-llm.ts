@@ -60,7 +60,7 @@ function hasAnthropicProvider(): boolean {
 export function detectInvitationHookTail(assistantText: string): boolean {
   const trimmed = assistantText.trim();
   if (!trimmed) return false;
-  const tail = trimmed.slice(Math.max(0, trimmed.length - 600));
+  const tail = trimmed.split(/\n\s*\n/).at(-1)!.slice(-600);
   return /(?:если\s+хочешь|если\s+интересно|могу\s+пойти\s+глубже|могу\s+разобрать|могу\s+посмотреть|хочешь\s+посмотреть|интересно\s*[—-]?\s*могу|могу\s+углубить|хочешь\s+углубить|могу\s+продолжить|если\s+актуально)/i.test(
     tail,
   );

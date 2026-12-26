@@ -1,3 +1,5 @@
+import { checkAnswer, UnverifiedAnswer, type Evidence } from "../../lib/answer-check.js";
+import { scopedHistory, dialogue, contextText, personalMemory, requestContext } from "../../lib/chat-context.js";
 import { Router, type IRouter } from "express";
 import { db, conversations, messages, usersTable, contactsTable, memoriesTable } from "@workspace/db";
 import { eq, desc, and, sql } from "drizzle-orm";
@@ -22,7 +24,7 @@ import {
   type ChartValidationResult,
 } from "../../lib/astrology.js";
 import {
-  CalculationUnavailable, forecastRequest, isNonChartContext, verifyFreshReturn, requireLayers, selectSubject, solarPeriod, subjectKey,
+  CalculationUnavailable, forecastRequest, verifyFreshReturn, requireLayers, selectSubject, solarPeriod, subjectKey,
   type ForecastAnchor,
 } from "../../lib/forecast.js";
 export type { ForecastAnchor } from "../../lib/forecast.js";
@@ -44,7 +46,7 @@ import {
   coerceNonNegInt,
 } from "../../lib/billing-policy.js";
 import {
-  commitMessageSend,
+  commitMessageSend, RequestConflict,
   compensateMessageCharge,
   InsufficientBalanceError,
   type MessageChargeCommit,
@@ -66,25 +68,6 @@ function isRateLimitError(err: unknown): boolean {
     msg.includes('too many requests') ||
     msg.includes('overloaded')
   );
-}
-
-/** Strip raw API-provider details before they reach the client. */
-function sanitizeStreamError(msg: string): string {
-  const l = msg.toLowerCase();
-  if (
-    l.includes('request_id') ||
-    l.includes('invalid_request_error') ||
-    l.includes('api_error') ||
-    l.includes('overloaded_error') ||
-    l.includes('credit balance') ||
-    l.includes('plans & billing') ||
-    l.includes('anthropic') ||
-    l.includes('openai') ||
-    /^\d{3}\s*[{\[]/.test(msg.trimStart())
-  ) {
-    return 'Астробот временно недоступен. Попробуй ещё раз через минуту.';
-  }
-  return msg;
 }
 
 /**
@@ -239,6 +222,10 @@ router.post("/conversations", async (req, res) => {
   res.status(201).json(created);
 });
 
+function publicMessage({ chatContext, ...message }: typeof messages.$inferSelect) {
+  return { ...message, status: chatContext?.status, subject: chatContext?.subject, requestId: chatContext?.requestId };
+}
+
 router.get("/conversations/:id", async (req, res) => {
   const id = Number(req.params.id);
   const sessionId = requireSessionId(req, res);
@@ -258,7 +245,8 @@ router.get("/conversations/:id", async (req, res) => {
     .from(messages)
     .where(eq(messages.conversationId, id))
     .orderBy(messages.createdAt);
-  res.json({ ...conv, messages: msgs });
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({ ...conv, messages: msgs.map(publicMessage) });
 });
 
 router.delete("/conversations/:id", async (req, res) => {
@@ -355,7 +343,7 @@ router.get("/conversations/:id/messages", async (req, res) => {
     .from(messages)
     .where(eq(messages.conversationId, id))
     .orderBy(messages.createdAt);
-  res.json(msgs);
+  res.json(msgs.map(publicMessage));
 });
 
 router.post("/conversations/:id/messages", async (req, res) => {
@@ -392,6 +380,11 @@ router.post("/conversations/:id/messages", async (req, res) => {
     return;
   }
 
+  const requestId = req.body.requestId;
+  if (requestId !== undefined && (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{16,80}$/.test(requestId))) {
+    res.status(400).json({ error: "Некорректный идентификатор запроса." });
+    return;
+  }
   let messageCharge: MessageChargeCommit | null = null;
 
   try {
@@ -421,6 +414,26 @@ router.post("/conversations/:id/messages", async (req, res) => {
     nextExtended = bodyContactExtendedMode;
   } else if (contactSwitched) {
     nextExtended = false;
+  }
+
+  const subject = subjectKey(effectiveContactId);
+  if (requestId) {
+    // Replay before quota checks: the initial debit may have exhausted the balance.
+    const existing = await db.select().from(messages).where(and(eq(messages.conversationId, id),
+      sql`${messages.chatContext}->>'requestId' = ${requestId}`));
+    const sent = existing.find(m => m.role === "user");
+    if (sent) {
+      const answer = existing.find(m => m.role === "assistant");
+      if (sent.content !== normalizedContent || sent.chatContext?.subject !== subject ||
+          sent.chatContext?.extended !== nextExtended || !answer || answer.chatContext?.status !== "complete") {
+        res.status(409).json({ error: "Запрос уже зарегистрирован. Проверьте состояние в диалоге." });
+        return;
+      }
+      res.setHeader("Content-Type", "text/event-stream");
+      res.setHeader("Cache-Control", "no-store");
+      res.end(`data: ${JSON.stringify({content: answer.content})}\n\ndata: {"done":true}\n\n`);
+      return;
+    }
   }
 
   let [owner] = await db
@@ -506,10 +519,9 @@ router.post("/conversations/:id/messages", async (req, res) => {
   markInFlight(sessionId);
 
   // Snapshot before debit. Previous assistant messages never serve as chart facts.
-  const [history, userProfile, contactProfile, userMemories] = await Promise.all([
-    db.select().from(messages).where(and(eq(messages.conversationId, id),
-      eq(messages.role, "user"), eq(messages.messageType, subjectKey(effectiveContactId))))
-      .orderBy(desc(messages.id)).limit(20).then(rows => rows.reverse()),
+  const [recent, userProfile, contactProfile, userMemories] = await Promise.all([
+    db.select().from(messages).where(eq(messages.conversationId, id))
+      .orderBy(desc(messages.id)).limit(60).then(rows => rows.reverse()),
     db.select().from(usersTable).where(eq(usersTable.sessionId, sessionId)).limit(1).then(r => r[0] ?? null),
     effectiveContactId == null ? Promise.resolve(null) :
       db.select().from(contactsTable).where(and(eq(contactsTable.id, effectiveContactId),
@@ -522,7 +534,12 @@ router.post("/conversations/:id/messages", async (req, res) => {
     res.status(400).json({ error: "Выбранный контакт не найден. Выберите профиль снова." });
     return;
   }
-  const plan = forecastRequest(normalizedContent, contactSwitched ? [] : history.map(m => m.content));
+  const history = scopedHistory(recent, subject, contactSwitched);
+  const previous = history.filter(m => m.role === "user").map(m => m.content);
+  const active = history.at(-1)?.chatContext;
+  const intro = !active && effectiveContactId == null && userProfile?.introConversationId === id;
+  const plan = forecastRequest(normalizedContent, previous, active ?? (intro && !previous.length && userProfile?.birthTime && !userProfile.birthTimeUnknown && userProfile.birthLat != null && userProfile.birthLng != null
+    ? { method: "solar", year: Number(conv.title) || undefined } : undefined));
   if (plan.retry && !plan.isSolar && !history.length && /пересчит|пересч[её]т/i.test(normalizedContent)
       && !/натал|транзит|синастри|прогресси|дирекци/i.test(normalizedContent)) {
     throw new CalculationUnavailable("Уточните, какую карту и за какой период нужно пересчитать.");
@@ -542,11 +559,23 @@ router.post("/conversations/:id/messages", async (req, res) => {
       throw new CalculationUnavailable();
     }
   }
-  const reset = contactSwitched || plan.retry || plan.isSolar;
-  const usedSignals = reset ? [] : parseUsedSignalsJson(conv.usedSignalsJson).filter(isNonChartContext);
-  const lastHookTopic = !reset && conv.lastHookTopic && isNonChartContext(conv.lastHookTopic)
-    ? conv.lastHookTopic : null;
-  const priorQuestions = reset ? [] : history.map(m => m.content).filter(isNonChartContext);
+  if (!plan.isSolar && active && active.method === plan.method && !plan.retry &&
+      !/сегодня|сейчас|новый разбор/i.test(normalizedContent)) {
+    const asOf = new Date(active.asOf);
+    forecast = { asOf, year: asOf.getUTCFullYear(), snapshotOnly: true };
+  }
+  const versionFields = (p: UserRow | ContactRow) => p && [
+    p.birthDate, p.birthTime, p.birthLat, p.birthLng, p.birthPlace, "birthTimeUnknown" in p && p.birthTimeUnknown,
+  ];
+  const ctx = requestContext(requestId, subject, nextExtended,
+    [versionFields(userProfile), versionFields(contactProfile)], plan.method, forecast);
+  const reset = contactSwitched || plan.retry || (active && (ctx.profileVersion !== active.profileVersion ||
+    ctx.method !== active.method || ctx.year !== active.year));
+  const usedSignals = reset ? [] : parseUsedSignalsJson(conv.usedSignalsJson)
+    .map(line => contextText(line, "assistant")).filter(Boolean);
+  const lastHookTopic = !reset && conv.lastHookTopic ? contextText(conv.lastHookTopic, "assistant") || null : null;
+  const priorQuestions = previous.map(q => contextText(q, "user")).filter(Boolean);
+  const evidence: Evidence = { solar: forecast?.chart, period: forecast?.solar ? forecast : undefined, contact: !!contactProfile };
 
   const shortAffirmationOrContinuation =
     isShortHookAffirmation(normalizedContent) || isShortContinuationPhrase(normalizedContent);
@@ -560,31 +589,29 @@ router.post("/conversations/:id/messages", async (req, res) => {
     [...priorQuestions, normalizedContent], { usedSignals },
   );
 
+  const methodRequired = ({ arc: "солнечная дуга", progressions: "прогрессии", synastry: "синастрия" } as Record<string, string>)[plan.method];
   const systemPrompt = buildSystemPrompt(
     userProfile, contactProfile,
-    reset || contactProfile ? [] : userMemories.filter(m => isNonChartContext(m.content)),
+    contactProfile ? [] : userMemories.map(m => ({ content: personalMemory(m.content) })).filter(m => m.content),
     nextExtended, usedSignals, lastHookTopic, hookAffirmation, isShortContinuation,
-    topicAccompaniment, forecast, normalizedContent,
-  );
-  const llmMessages = [...priorQuestions, normalizedContent].map(content => ({ role: "user" as const, content }));
-
-  if (contactSwitched || nextExtended !== Boolean(conv.contactExtendedMode)) {
-    await db.update(conversations)
-      .set({ contactId: effectiveContactId, contactExtendedMode: nextExtended,
-        ...(contactSwitched ? { usedSignalsJson: null, lastHookTopic: null } : {}) })
-      .where(and(eq(conversations.id, id), eq(conversations.sessionId, sessionId)));
-  }
+    topicAccompaniment, forecast, [normalizedContent, methodRequired].join(" "), evidence,
+  ) + `\nМетод: ${ctx.method}. Предыдущие интерпретации и память нужны для понимания разговора. Источник положений — только свежие расчёты. Не повторяй даты периода, сервер выводит их отдельно.${plan.limited ? " Объясни только доступную часть без дат и помесячных выводов." : ""}`;
+  const llmMessages = dialogue(history, normalizedContent);
 
   try {
     messageCharge = await commitMessageSend({
       sessionId,
       conversationId: id,
       content: normalizedContent,
-      subjectKey: subjectKey(effectiveContactId),
+      subjectKey: subject, context: ctx, expectedLastId: recent.at(-1)?.id ?? 0,
       requestCost,
     });
   } catch (chargeErr) {
     clearInFlight(sessionId);
+    if (chargeErr instanceof RequestConflict) {
+      res.status(409).json({ error: "Диалог уже обновляется. Дождитесь ответа или откройте его заново." });
+      return;
+    }
     if (chargeErr instanceof InsufficientBalanceError) {
       logger.info(
         { sessionId, usedBeforeCharge, balanceBefore, requestCost, remainingFree, freeLimit },
@@ -636,16 +663,15 @@ router.post("/conversations/:id/messages", async (req, res) => {
     };
 
     let fullResponse = "";
-    const unknownTimePreface = forecast
-      ? `${plan.retry ? "Соляр пересчитан" : "Соляр"} по выбранному профилю. Период UTC от ${forecast.asOf.toISOString()} до ${forecast.until}. Дома рассчитаны для места рождения. Транзиты приведены на начало периода.\n\n`
+    const formatMoment = (date: Date) => date.toLocaleString("ru-RU", { timeZone: "UTC" });
+    const unknownTimePreface = forecast?.solar
+      ? `${plan.retry ? "Соляр пересчитан" : "Соляр"} по выбранному профилю. Период UTC от ${formatMoment(forecast.asOf)} до ${formatMoment(new Date(forecast.until!))}. Дома рассчитаны для места рождения. Транзиты приведены на начало периода.\n\n`
       : !contactProfile && userProfile?.birthTimeUnknown
       ? "Важно: время рождения неизвестно, поэтому дома, асцендент и точные тайминги я не называю как установленные факты.\n\n"
       : "";
 
-    if (unknownTimePreface) {
-      fullResponse += unknownTimePreface;
-      safeWrite(`data: ${JSON.stringify({ content: unknownTimePreface })}\n\n`);
-    }
+    // Keep heartbeat alive. Only validated, committed output may leave the server.
+    const limitation = plan.limited ? "Доступен только рассчитанный разбор без календаря событий, лунара и точных дат транзитов.\n\n" : "";
 
     let aiAttempt = 0;
     let exhaustedRetries = false;
@@ -656,6 +682,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
         let completed = false;
         try {
           if (hasAnthropicProvider()) {
+            let stopped = false;
             const stream = meteredClaudeStream({
               model: ANTHROPIC_CHAT_MODEL,
               max_tokens: 8192,
@@ -665,14 +692,15 @@ router.post("/conversations/:id/messages", async (req, res) => {
             }, aiAttempt);
 
             for await (const event of stream) {
+              if (event.type === "message_stop") stopped = true;
               if (event.type === "message_delta") {
                 completed = event.delta.stop_reason === "end_turn" || event.delta.stop_reason === "stop_sequence";
               }
               if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
                 fullResponse += event.delta.text;
-                safeWrite(`data: ${JSON.stringify({ content: event.delta.text })}\n\n`);
               }
             }
+            completed = completed && stopped;
           } else {
             const stream = meteredOpenAIStream({
               model: process.env.OPENAI_CHAT_MODEL || "gpt-4o-mini",
@@ -686,7 +714,6 @@ router.post("/conversations/:id/messages", async (req, res) => {
               const delta = chunk.choices?.[0]?.delta?.content;
               if (typeof delta === "string" && delta.length > 0) {
                 fullResponse += delta;
-                safeWrite(`data: ${JSON.stringify({ content: delta })}\n\n`);
               }
             }
           }
@@ -706,43 +733,53 @@ router.post("/conversations/:id/messages", async (req, res) => {
         }
       }
 
+      checkAnswer(fullResponse, evidence);
+      fullResponse = unknownTimePreface + limitation + fullResponse;
       const safetyNotes = safetyNotesForAnswer(normalizedContent, fullResponse);
       if (safetyNotes) {
         fullResponse += safetyNotes;
-        safeWrite(`data: ${JSON.stringify({ content: safetyNotes })}\n\n`);
       }
 
-      // Save to DB and charge regardless of whether client is still connected.
-      // Tag as 'astro' when the response was built with a full natal chart (date+time+coords),
-      // meaning it likely contains house/planet assignments that become stale over deploys.
-      const hasNatalHouses = !!(userProfile?.birthDate && userProfile?.birthTime && userProfile?.birthLat);
+      const completedContext = { ...ctx, status: "complete" as const };
+      const userMessageId = messageCharge.messageId;
       try {
-        await Promise.all([
-          db.insert(messages).values({ conversationId: id, role: "assistant", content: fullResponse, messageType: hasNatalHouses ? "astro" : "chat" }),
-          updateConversationDialogState(id, fullResponse, reset ? { usedSignalsJson: null } : conv),
-        ]);
+        await db.transaction(async tx => {
+          const [pending] = await tx.update(messages).set({ chatContext: completedContext })
+            .where(and(eq(messages.id, userMessageId), sql`${messages.chatContext}->>'status' = 'pending'`))
+            .returning({ id: messages.id });
+          if (!pending) throw new RequestConflict();
+          await tx.insert(messages).values({ conversationId: id, role: "assistant", content: fullResponse,
+            messageType: "astro", chatContext: completedContext });
+          const priorSignals = reset ? [] : parseUsedSignalsJson(conv.usedSignalsJson);
+          await tx.update(conversations).set({
+            usedSignalsJson: JSON.stringify(dedupeSignals(priorSignals, extractSignalsFromResponse(fullResponse))),
+            lastHookTopic: extractLastHookTopic(fullResponse),
+          }).where(eq(conversations.id, id));
+        });
+        messageCharge = null; // Delivery failure must not refund an already saved answer.
       } catch (persistErr) {
         logger.error(
-          { err: persistErr, conversationId: id, sessionId, event: "ai.message_persist_failed" },
+          { conversationId: id, event: "ai.message_persist_failed" },
           "Failed to persist assistant message",
         );
         throw persistErr;
       }
 
-      if (sessionId && fullResponse && !contactProfile && !reset) {
+      if (sessionId && fullResponse && !contactProfile && !plan.retry) {
         extractAndSaveMemories(sessionId, normalizedContent).catch(() => {});
       }
 
+      safeWrite(`data: ${JSON.stringify({ content: fullResponse })}\n\n`);
       safeWrite(`data: ${JSON.stringify({ done: true })}\n\n`);
       if (!res.writableEnded) res.end();
     } catch (err) {
       const rawErrMessage =
         err instanceof Error && err.message ? err.message : "Generation failed";
       // Sanitize before sending to the client — never expose raw provider API errors
-      const userFacingMessage = rawErrMessage === "Incomplete generation"
+      const userFacingMessage = err instanceof UnverifiedAnswer ? "Ответ не прошёл сверку с картой. Попробуйте уточнить вопрос." : rawErrMessage === "Incomplete generation"
         ? "Ответ не завершён. Попробуйте сократить запрос или разделить его на части."
-        : sanitizeStreamError(rawErrMessage);
-      logger.error({ err, aiAttempt }, "Chat streaming error");
+        : "Ответ не удалось завершить. Попробуйте ещё раз.";
+      logger.error({ errorType: err instanceof Error ? err.name : "unknown", aiAttempt }, "Chat streaming error");
       const streamErrCtx = {
         endpoint: `POST /conversations/${id}/messages`,
         sessionId,
@@ -752,10 +789,10 @@ router.post("/conversations/:id/messages", async (req, res) => {
       };
       sendTelegramAlert(
         exhaustedRetries ? "🚨 СРОЧНО: rate limit исчерпан после всех попыток" : "AI streaming error",
-        rawErrMessage,
+        userFacingMessage,
         streamErrCtx,
       ).catch(() => {});
-      sendN8nAlert("AI streaming error", err, streamErrCtx).catch(() => {});
+      sendN8nAlert("AI streaming error", new Error(userFacingMessage), streamErrCtx).catch(() => {});
       if (messageCharge) {
         await compensateMessageCharge(messageCharge, sessionId, "generation_failed");
       }
@@ -772,6 +809,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
     if (messageCharge) {
       await compensateMessageCharge(messageCharge, sessionId, "sse_failure");
     }
+    clearInFlight(sessionId);
     if (heartbeat) clearInterval(heartbeat);
     if (!res.headersSent) {
       res.status(500).json({
@@ -833,30 +871,6 @@ router.delete("/memories/:id", async (req, res) => {
   res.status(204).end();
 });
 
-// ── Dialog state (anti-repetition) ───────────────────────────────────────────
-
-async function updateConversationDialogState(
-  conversationId: number,
-  fullResponse: string,
-  conv: { usedSignalsJson: string | null },
-): Promise<void> {
-  try {
-    const newSignals = extractSignalsFromResponse(fullResponse);
-    const existing = parseUsedSignalsJson(conv.usedSignalsJson);
-    const merged = dedupeSignals(existing, newSignals);
-    const hook = extractLastHookTopic(fullResponse);
-    await db
-      .update(conversations)
-      .set({
-        usedSignalsJson: JSON.stringify(merged),
-        lastHookTopic: hook,
-      })
-      .where(eq(conversations.id, conversationId));
-  } catch (err) {
-    logger.error({ err, conversationId }, "updateConversationDialogState failed");
-  }
-}
-
 // ── Memory extraction ────────────────────────────────────────────────────────
 
 async function extractAndSaveMemories(sessionId: string, userMsg: string) {
@@ -880,7 +894,8 @@ async function extractAndSaveMemories(sessionId: string, userMsg: string) {
     });
 
     const text = response.content[0]?.type === "text" ? response.content[0].text.trim() : "[]";
-    const facts = parseMemoryFactsFromLlm(text);
+    const facts = parseMemoryFactsFromLlm(text).map(fact => contextText(fact, "memory"))
+      .filter(fact => personalMemory(fact) && !fact.includes("?"));
     if (facts.length === 0) return;
 
     // Load existing memories to avoid duplicates
@@ -1139,6 +1154,7 @@ function buildNatalContext(profile: BirthProfile, contextLabel: string): NatalCo
 // ─── User data (natal + all extended layers) ──────────────────────────────────
 
 function calcUserData(user: UserRow, forecast?: ForecastAnchor) {
+  let transitPositions: Evidence["transits"], progressedPositions: Evidence["progressions"];
   let ephemerisSection = "", solarRetSection = "";
   let progressSection = "", solarArcSection = "";
   const year = forecast?.year ?? new Date().getFullYear();
@@ -1160,6 +1176,7 @@ function calcUserData(user: UserRow, forecast?: ForecastAnchor) {
       const age = year - birthYear;
       const prog = calcProgressions(user!.birthDate!, user?.birthTime || null, lat, lon, age);
       progressSection = `\n${formatProgressionsForPrompt(prog)}\n`;
+      progressedPositions = prog.planets;
     } catch { /* no progressions */ }
 
     try {
@@ -1170,10 +1187,11 @@ function calcUserData(user: UserRow, forecast?: ForecastAnchor) {
 
   try {
     const ephem = calcEphemeris(natalChart ?? undefined, asOf);
+    transitPositions = ephem.planets;
     ephemerisSection = `\n${formatEphemerisForPrompt(ephem, natalChart ?? undefined)}\n`;
   } catch { /* ephemeris fallback */ }
 
-  return { natalChart, natalSection, ephemerisSection, solarRetSection, progressSection, solarArcSection, validation };
+  return { transitPositions, progressedPositions, natalChart, natalSection, ephemerisSection, solarRetSection, progressSection, solarArcSection, validation };
 }
 
 /** Натал + транзиты контакта; при extended — соляр, прогрессии, дуга, даты транзитов.
@@ -1182,12 +1200,13 @@ function calcContactChartSections(
   contact: NonNullable<ContactRow>,
   extended: boolean,
   forecast?: ForecastAnchor,
-): { chart: NatalChart | null; validation: ChartValidationResult; base: string; extra: string; transits: string; progressions: string; arc: string } {
+): { chart: NatalChart | null; validation: ChartValidationResult; base: string; extra: string; transitPositions: Evidence["transits"]; progressedPositions: Evidence["progressions"]; transits: string; progressions: string; arc: string } {
   const { chart: natalChart, natalSection, validation } = buildNatalContext(
     { birthDate: contact.birthDate, birthTime: contact.birthTime, birthLat: contact.birthLat, birthLng: contact.birthLng, name: contact.name },
     `contact:${contact.name ?? contact.id}`,
   );
 
+  let transitPositions: Evidence["transits"], progressedPositions: Evidence["progressions"];
   let ephemerisSection = "", solarRetSection = "";
   let progressSection = "", solarArcSection = "";
 
@@ -1203,6 +1222,7 @@ function calcContactChartSections(
         const age = (forecast?.year ?? new Date().getFullYear()) - birthYear;
         const prog = calcProgressions(contact.birthDate, contact.birthTime || null, lat, lon, age);
         progressSection = `\n${formatProgressionsForPrompt(prog)}\n`;
+      progressedPositions = prog.planets;
       } catch { /* no progressions */ }
 
       try {
@@ -1214,12 +1234,13 @@ function calcContactChartSections(
 
   try {
     const ephem = calcEphemeris(natalChart ?? undefined, forecast?.asOf);
+    transitPositions = ephem.planets;
     ephemerisSection = `\n${formatEphemerisForPrompt(ephem, natalChart ?? undefined)}\n`;
   } catch { /* ephemeris fallback */ }
 
   const base  = `${natalSection}${ephemerisSection}`;
   const extra = `${solarRetSection}${progressSection}${solarArcSection}`;
-  return { chart: natalChart, validation, base, extra, transits: ephemerisSection, progressions: progressSection, arc: solarArcSection };
+  return { chart: natalChart, validation, base, extra, transitPositions, progressedPositions, transits: ephemerisSection, progressions: progressSection, arc: solarArcSection };
 }
 
 function buildSystemPrompt(
@@ -1234,8 +1255,10 @@ function buildSystemPrompt(
   topicAccompaniment: TopicAccompanimentAnalysis | null = null,
   forecast?: ForecastAnchor,
   requiredText?: string,
+  evidence?: Evidence,
 ): string {
-  const { natalChart, natalSection, ephemerisSection, solarRetSection, progressSection, solarArcSection, validation: userValidation } = calcUserData(user, contact ? undefined : forecast);
+  const ownerLayers = calcUserData(user, contact ? undefined : forecast);
+  const { natalChart, natalSection, ephemerisSection, solarRetSection, progressSection, solarArcSection, validation: userValidation } = ownerLayers;
 
   // Contact chart — calculated once here and reused for both the contact section
   // and synastry (no double calculation, no stale data from history).
@@ -1272,6 +1295,12 @@ function buildSystemPrompt(
   if (requiredText !== undefined) {
     const activeChart = contact ? contactChart : natalChart;
     const valid = contact ? contactValidation : userValidation;
+    if (evidence && activeChart) {
+      if (userValidation.planetsValid && natalChart) evidence.owner = natalChart;
+      evidence.natal = activeChart;
+      evidence.transits = (contact ? contactLayers : ownerLayers)?.transitPositions;
+      evidence.progressions = (contact ? contactLayers : ownerLayers)?.progressedPositions;
+    }
     requireLayers(requiredText, activeChart, valid.planetsValid, {
       transits: contact ? contactLayers?.transits ?? "" : ephemerisSection,
       progressions: contact ? contactLayers?.progressions ?? "" : progressSection,

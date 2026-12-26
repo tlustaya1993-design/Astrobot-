@@ -87,9 +87,6 @@ importers:
       drizzle-orm:
         specifier: ^0.45.2
         version: 0.45.2(@electric-sql/pglite@0.5.1)(@types/pg@8.20.0)(pg@8.20.0)
-      pg:
-        specifier: ^8.20.0
-        version: 8.20.0
       pg-mem:
         specifier: ^3.0.14
         version: 3.0.14

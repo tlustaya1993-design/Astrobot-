@@ -9,12 +9,22 @@ import {
   db,
   ensureBootstrapSchema,
   messages,
+  requestLedgerTable,
+  memoriesTable,
   pool,
   runDbMigrations,
   usersTable,
 } from "@workspace/db";
 import router from "../../routes/openai/conversations.js";
 
+import { eq } from "drizzle-orm";
+import { compensateMessageCharge } from "../billing-ledger.js";
+const output = vi.hoisted(() => ({
+  claude: false,
+  text: "1. Важно сохранить резерв.\n2. Обсудите совместный бюджет.",
+  finish: "stop",
+  wait: Promise.resolve(),
+}));
 const inputs = vi.hoisted(() => [] as string[]);
 vi.mock("@workspace/db", async (importOriginal) => {
   const schema = await importOriginal<typeof import("@workspace/db")>();
@@ -28,15 +38,24 @@ vi.mock("../ai-rate-limit.js", () => ({
   clearInFlight: vi.fn(),
 }));
 vi.mock("@workspace/integrations-anthropic-ai", () => ({
-  hasClaudeProvider: () => false,
+  hasClaudeProvider: () => output.claude,
   isOpenRouterProvider: () => false,
   resolveClaudeModelId: String,
 }));
 vi.mock("../metered-model.js", () => ({
+  meteredClaudeStream: async function* (request: unknown) {
+    inputs.push(JSON.stringify(request));
+    yield { type: "content_block_delta", delta: { type: "text_delta", text: output.text } };
+    yield { type: "message_delta", delta: { stop_reason: output.finish } };
+    if (output.finish !== "disconnect") yield { type: "message_stop" };
+  },
+  meteredClaudeMessage: async () => ({ content: [{ type: "text", text: "[]" }] }),
   meteredOpenAIStream: async function* (request: unknown) {
     inputs.push(JSON.stringify(request));
-    yield { choices: [{ delta: { content: "OLD_UNTRUSTED Солнце в Тельце" } }] };
-    yield { choices: [{ finish_reason: "stop" }] };
+    await output.wait;
+    yield { choices: [{ delta: { content: output.text } }] };
+    if (output.finish === "disconnect") throw new Error("provider interrupted");
+    yield { choices: [{ finish_reason: output.finish }] };
   },
 }));
 vi.mock("../telegram-alert.js", () => ({ sendTelegramAlert: async () => {}, sendN8nAlert: async () => {} }));
@@ -50,23 +69,31 @@ afterAll(async () => {
   await (pool as unknown as PGlite).close();
 });
 
-function send(id: number, content: string, contactId: number | null) {
+function send(
+  id: number,
+  content: string,
+  contactId: number | null,
+  requestId?: string,
+  disconnected = false,
+) {
   return new Promise<string>((resolve, reject) => {
     const req = {
       method: "POST",
       url: `/conversations/${id}/messages`,
       sessionId: "owner",
-      body: { content, contactId, contactExtendedMode: contactId != null },
+      body: { content, contactId, requestId, contactExtendedMode: contactId != null },
       headers: {},
     } as unknown as Request;
     let data = "";
     const res = {
       setHeader: vi.fn(),
-      on: vi.fn(),
+      on: (_: string, close: () => void) => {
+        if (disconnected) close();
+      },
       write: (chunk: string) => {
         data += chunk;
       },
-      end: () => resolve(data),
+      end: (chunk = "") => resolve(data + chunk),
       status: () => res,
       json: (body: unknown) => resolve(JSON.stringify(body)),
     } as unknown as Response;
@@ -89,18 +116,185 @@ it("switches contact to self, recomputes after edits and blocks failed calculati
   expect(inputs[0]).toContain("2027-05-");
   expect(await send(chat.id, "Соляр 2027", null)).toContain('"done":true');
   expect(inputs[1]).toContain("2027-11-16T18:04");
+  expect(inputs[1]).not.toContain("совместный бюджет");
   expect(inputs[1]).not.toMatch(/CONTACT_ONLY|OLD_UNTRUSTED/);
   expect((await db.select().from(conversations))[0]).toMatchObject({
     contactId: null,
     contactExtendedMode: false,
   });
   await db.update(usersTable).set({ birthTime: "00:00" });
-  expect(await send(chat.id, "Ошибка, пересчитай", null)).toContain("2027-11-16T06:04");
+  expect(await send(chat.id, "Ошибка, пересчитай", null)).toContain("16.11.2027, 06:04");
+  expect(inputs[2]).toContain("2027-11-16T06:04");
   expect(inputs[2]).not.toMatch(/2027-11-16T18:04:|OLD_UNTRUSTED/);
+  expect(inputs[2]).toContain("совместный бюджет");
+  await db.insert(memoriesTable).values([
+    { sessionId: "owner", content: "Мне 33 года" },
+    { sessionId: "owner", content: "OLD_UNTRUSTED Солнце в Тельце" },
+  ]);
+  const key = "test_request_12345678";
+  expect(await send(chat.id, "А что с карьерой весной?", null, key, true)).toEqual("");
+  expect(inputs[3]).toContain("Мне 33 года");
+  expect(inputs[3]).not.toMatch(/OLD_UNTRUSTED/);
+  const saved = await db.select().from(messages);
+  expect(saved.at(-1)?.chatContext).toMatchObject({
+    year: 2027,
+    method: "solar",
+    subject: "subject:self",
+    status: "complete",
+  });
+  expect(saved[3].chatContext?.profileVersion).not.toEqual(saved[5].chatContext?.profileVersion);
+  expect(await send(chat.id, "А что с карьерой весной?", null, key)).toContain('"done":true');
+  expect(inputs).toHaveLength(4);
   const before = await db.select().from(messages);
   await db.update(usersTable).set({ birthTimeUnknown: true });
   expect(await send(chat.id, "Соляр 2027", null)).toContain("error");
   expect(await send(chat.id, "Соляр 2027", other.id)).toContain("error");
-  expect(inputs).toHaveLength(3);
+  expect(inputs).toHaveLength(4);
   expect(await db.select().from(messages)).toEqual(before);
 }, 30000);
+
+it("refunds once on invalid content, interruptions, output limits, empty and unsaved responses", async () => {
+  await db.update(usersTable).set({ birthTimeUnknown: false, requestsUsed: 50, requestsBalance: 10 });
+  const [chat] = await db.insert(conversations).values({ sessionId: "owner", title: "errors" }).returning();
+  for (const [text, finish] of [
+    ["Солнце в Тельце", "stop"],
+    ["", "stop"],
+    ["Обрыв", "disconnect"],
+    ["Лимит", "length"],
+    ["Нет финала", ""],
+    ["DB_FAIL", "stop"],
+  ]) {
+    if (text === "DB_FAIL")
+      await (pool as unknown as PGlite).query(
+        "ALTER TABLE messages ADD CONSTRAINT reject_test CHECK (content NOT LIKE '%DB_FAIL%')",
+      );
+    output.text = text;
+    output.finish = finish;
+    const result = await send(chat.id, "Соляр 2027", null);
+    expect(result).toContain('"error"');
+    expect(result).not.toContain('"done":true');
+    if (text) expect(result.includes(text)).toBe(false);
+    const rows = await db.select().from(messages).where(eq(messages.conversationId, chat.id));
+    expect(rows.every((r) => r.role === "user" && r.chatContext?.status === "failed")).toBe(true);
+    const last = rows.at(-1)!;
+    const [refund] = await db
+      .select()
+      .from(requestLedgerTable)
+      .where(eq(requestLedgerTable.idempotencyKey, "refund:msg:" + last.id));
+    expect(refund.amount).toBeGreaterThan(0);
+    expect(
+      await compensateMessageCharge(
+        {
+          messageId: last.id,
+          paidUnits: refund.amount,
+          freeUnits: 0,
+          requestCost: refund.amount,
+          unlimited: false,
+        },
+        "owner",
+        "duplicate",
+      ),
+    ).toBe(false);
+    expect((await db.select().from(usersTable))[0]).toMatchObject({ requestsUsed: 50, requestsBalance: 10 });
+  }
+}, 30000);
+
+it("prevents concurrent duplicate debit and rebinding the in-flight answer", async () => {
+  output.text = "Обсудите приоритеты.";
+  output.finish = "stop";
+  let release!: () => void;
+  output.wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const [chat] = await db.insert(conversations).values({ sessionId: "owner", title: "parallel" }).returning();
+  const [partner] = await db.select().from(contactsTable).where(eq(contactsTable.sessionId, "owner"));
+  const count = inputs.length;
+  const first = send(chat.id, "Натальная карта", null, "concurrent_request_1");
+  try {
+    await vi.waitFor(() => expect(inputs.length).toBe(count + 1), { timeout: 5000 });
+    expect(await send(chat.id, "Натальная карта", null, "concurrent_request_1")).toContain("error");
+    expect(await send(chat.id, "Синастрия", partner.id)).toContain("error");
+  } finally {
+    release();
+  }
+  expect(await first).toContain('"done":true');
+  const rows = await db.select().from(messages).where(eq(messages.conversationId, chat.id));
+  expect(rows).toHaveLength(2);
+  expect(rows.every((r) => r.chatContext?.subject === "subject:self")).toBe(true);
+}, 15000);
+import auth from "../../routes/auth.js";
+import users from "../../routes/users.js";
+
+it("keeps the onboarding profile and free allowance through registration and a follow-up to a legacy intro", async () => {
+  const sessionId = "fresh-profile";
+  function invoke(r: typeof router, method: string, url: string, body: object) {
+    return new Promise<unknown>((resolve, reject) => {
+      const req = { method, url, body, sessionId, headers: {} } as unknown as Request;
+      const res = { json: resolve, status: () => res } as unknown as Response;
+      r(req, res, reject);
+    });
+  }
+  const profile = {
+    birthDate: "1992-10-10",
+    birthTime: "12:00",
+    birthLat: 51.48,
+    birthLng: 0,
+    onboardingDone: true,
+  };
+  expect(await invoke(users, "PUT", "/me", profile)).toMatchObject({
+    birthDate: profile.birthDate,
+    onboardingDone: true,
+  });
+  expect(
+    await invoke(auth, "POST", "/register", {
+      email: "test@example.invalid",
+      password: "test-password",
+      sessionId,
+    }),
+  ).toMatchObject({ sessionId });
+  expect(await invoke(users, "GET", "/me", {})).toMatchObject({
+    birthDate: profile.birthDate,
+    onboardingDone: true,
+  });
+  const [dialog] = await db.insert(conversations).values({ sessionId: "owner", title: "2027" }).returning();
+  await db
+    .update(usersTable)
+    .set({ introConversationId: dialog.id, birthTimeUnknown: false, requestsUsed: 0, freeRequestsLimit: 3 })
+    .where(eq(usersTable.sessionId, "owner"));
+  await db
+    .insert(messages)
+    .values({
+      role: "assistant",
+      messageType: "astro",
+      content: "Обсудим запуск проекта. Солнце в Тельце.",
+      conversationId: dialog.id,
+    });
+  output.text = "Давайте уточним приоритеты.";
+  output.finish = "stop";
+  expect(await send(dialog.id, "Расскажи подробнее", null)).toContain('"done":true');
+  expect(inputs.at(-1)).toContain("Обсудим запуск проекта");
+  expect(inputs.at(-1)).not.toContain("Солнце в Тельце");
+  expect(inputs.at(-1)).toContain("СОЛЯРНАЯ КАРТА 2027");
+  expect((await db.select().from(usersTable).where(eq(usersTable.sessionId, "owner")))[0].requestsUsed).toBe(
+    1,
+  );
+}, 30000);
+
+it("checks Claude output and requires a complete terminal event", async () => {
+  const [chat] = await db.insert(conversations).values({ sessionId: "owner", title: "Claude" }).returning();
+  output.claude = true;
+  try {
+    output.finish = "end_turn";
+    output.text = "Солнце в Тельце";
+    expect(await send(chat.id, "Соляр 2027", null)).toContain('"error"');
+    output.text = "Обсудим варианты.";
+    output.finish = "max_tokens";
+    expect(await send(chat.id, "Соляр 2027", null)).toContain('"error"');
+    output.finish = "end_turn";
+    expect(await send(chat.id, "Соляр 2027", null)).toContain('"done":true');
+    const rows = await db.select().from(messages).where(eq(messages.conversationId, chat.id));
+    expect(rows.filter((m) => m.role === "assistant")).toHaveLength(1);
+  } finally {
+    output.claude = false;
+  }
+}, 15000);

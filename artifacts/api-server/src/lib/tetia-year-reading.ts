@@ -11,6 +11,7 @@ import {
   type ForecastAnchor,
 } from "../routes/openai/conversations.js";
 
+import { checkAnswer, type Evidence } from "./answer-check.js";
 import { solarPeriod, forecastRequest } from "./forecast.js";
 
 const CHAT_MODEL = resolveClaudeModelId(
@@ -54,9 +55,10 @@ export async function generateTetiaYearReading(profile: ReadingProfile): Promise
   const anchor = timed
     ? { ...solarPeriod(profile, forecastRequest(`Соляр ${snapshot.year}`)), asOf: snapshot.asOf }
     : { ...snapshot, snapshotOnly: true };
+  const evidence: Evidence = { solar: anchor.chart, period: timed ? anchor : undefined };
   const system = buildSystemPrompt(
     profile, null, [], false, [], null, false, false, null,
-    anchor, timed ? request : "натал",
+    anchor, timed ? request : "натал", evidence,
   );
 
   const response = await meteredClaudeMessage("tetia_year_reading", {
@@ -74,5 +76,6 @@ export async function generateTetiaYearReading(profile: ReadingProfile): Promise
     logger.error({ model: CHAT_MODEL }, "Tetia year reading returned empty text");
     throw new Error("LLM_EMPTY");
   }
+  checkAnswer(text, evidence);
   return ensureYearReadingFootnote(text);
 }

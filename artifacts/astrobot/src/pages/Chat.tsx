@@ -1,3 +1,4 @@
+import { awaitingDelivery, settleRestoredRequest, type Delivery } from "@/lib/chat-request";
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { useRoute, useLocation } from 'wouter';
 import { Send, Sparkles, ChevronLeft, Copy, RotateCcw, MessageSquare, User, BookOpen } from 'lucide-react';
@@ -340,6 +341,10 @@ export default function Chat() {
       request: { headers: getAuthHeaders() },
       query: {
         queryKey: getGetOpenaiConversationQueryKey(conversationId || 0),
+        refetchOnMount: "always",
+        refetchOnReconnect: "always",
+        refetchOnWindowFocus: "always",
+        refetchInterval: query => awaitingDelivery(query.state.data?.messages) ? 3000 : false,
         enabled: !!conversationId,
       }
     }
@@ -347,7 +352,7 @@ export default function Chat() {
 
   const {
     localMessages,
-    isStreaming,
+    isStreaming: streamingLocally,
     streamingConversationId,
     sendMessage,
     removeLocalMessages,
@@ -355,6 +360,11 @@ export default function Chat() {
     closePaywall,
     failureCount,
   } = useChatStream();
+  useEffect(() => {
+    settleRestoredRequest(conversation?.messages.at(-1) as Delivery | undefined);
+  }, [conversation?.messages]);
+  const serverPending = awaitingDelivery(conversation?.messages);
+  const isStreaming = streamingLocally || serverPending;
   const [inputValue, setInputValue] = useState(() => {
     const draft = readPaymentDraft();
     if (draft?.text && (!draft.conversationId || !conversationId || draft.conversationId === conversationId)) return draft.text;
@@ -457,7 +467,7 @@ export default function Chat() {
   // ~30ms re-render during streaming. Re-runs only when persisted messages
   // or localMessages actually change.
   const isStreamVisibleHere =
-    isStreaming &&
+    streamingLocally &&
     streamingConversationId != null &&
     conversationId === streamingConversationId;
 
@@ -1719,7 +1729,9 @@ export default function Chat() {
               </motion.div>
             )}
 
+            {serverPending && !streamingLocally && <p role="status" className="text-center text-sm">Ответ готовится. Он появится здесь автоматически.</p>}
             {displayMessages.map((msg, idx) => {
+              const delivery = msg as Delivery;
               const isErrMsg = msg.role === 'assistant' && !!msg.content?.trim() && isErrorMessage(msg.content);
               const precedingUserMsg = isErrMsg
                 ? displayMessages.slice(0, idx).reverse().find(m => m.role === 'user') ?? null
@@ -1741,6 +1753,12 @@ export default function Chat() {
                 <div className="chat-day-rule" role="separator">
                   <span>{dayLabel}</span>
                 </div>
+              )}
+              {delivery.status === "failed" && msg.role === "user" && (
+                <p role="status" className="text-center text-xs text-muted-foreground">Ответ не завершён. Можно повторить запрос.</p>
+              )}
+              {delivery.subject && delivery.subject !== (selectedContactId ? "subject:contact:" + selectedContactId : "subject:self") && msg.role === "assistant" && (
+                <p className="text-center text-xs text-muted-foreground">Ответ для другого профиля</p>
               )}
               <motion.div
                 data-chat-row={msg.role}

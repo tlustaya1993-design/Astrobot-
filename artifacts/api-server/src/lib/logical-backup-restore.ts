@@ -264,10 +264,22 @@ export async function restorePayload(client: PoolClient, backup: LogicalBackupPa
   for (const row of (backup.tables.messages || []) as Array<Record<string, unknown>>) {
     const convId = conversationIdMap.get(Number(row.conversation_id));
     if (!convId) continue;
+    const remapSubject = (value: unknown) => {
+      if (typeof value !== "string" || !value.startsWith("subject:contact:")) return value;
+      const mapped = contactIdMap.get(Number(value.slice("subject:contact:".length)));
+      return mapped ? `subject:contact:${mapped}` : "subject:unavailable";
+    };
+    const context = row.chat_context as Record<string, unknown> | undefined;
+    const restored = context && {
+      ...context, subject: remapSubject(context.subject),
+      // A stream from another process cannot resume after restore.
+      status: context.status === "pending" ? "failed" : context.status,
+    };
     await client.query(
-      `INSERT INTO messages (conversation_id, role, content, message_type, created_at)
-       VALUES ($1,$2,$3,COALESCE($4,'chat'),COALESCE($5,NOW()))`,
-      [convId, row.role, row.content, row.message_type, row.created_at],
+      `INSERT INTO messages (conversation_id, role, content, message_type, created_at, chat_context)
+       VALUES ($1,$2,$3,COALESCE($4,'chat'),COALESCE($5,NOW()),$6::jsonb)`,
+      [convId, row.role, row.content, remapSubject(row.message_type), row.created_at,
+        restored ? JSON.stringify(restored) : null],
     );
   }
 
