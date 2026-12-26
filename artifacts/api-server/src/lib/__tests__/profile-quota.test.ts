@@ -5,7 +5,7 @@ import { drizzle } from "drizzle-orm/pglite";
 import { eq } from "drizzle-orm";
 import type { IRouter, Request, Response } from "express";
 import {
-  conversations, messages, db, ensureBootstrapSchema, pool, runDbMigrations, usersTable,
+  conversations, messages, requestLedgerTable, db, ensureBootstrapSchema, pool, runDbMigrations, usersTable,
 } from "@workspace/db";
 import billing from "../../routes/billing.js";
 import admin from "../../routes/admin.js";
@@ -13,7 +13,8 @@ import users from "../../routes/users.js";
 import tetia from "../../routes/integrations/tetia.js";
 import { ensureYearReadingFootnote } from "../tetia-intake.js";
 import { canAffordRequest, getQuotaSummary } from "../billing-policy.js";
-import { commitMessageSend, compensateMessageCharge, InsufficientBalanceError } from "../billing-ledger.js";
+import { requestContext } from "../chat-context.js";
+import { reconcilePending, renewMessageLease, RequestConflict, commitMessageSend, compensateMessageCharge, InsufficientBalanceError } from "../billing-ledger.js";
 import { mergeAnonymousSessionInto } from "../merge-anonymous-session.js";
 import { restorePayload } from "../logical-backup-restore.js";
 
@@ -181,5 +182,74 @@ describe("profile-specific free units", () => {
     expect(getQuotaSummary(await profile("restored-old"))).toMatchObject({ freeLimit: 7, remaining: 12 });
     expect(getQuotaSummary(await profile("restored-web"))).toMatchObject({ freeLimit: 3, remaining: 1 });
     expect(await profile("old")).toMatchObject({ freeRequestsLimit: null, requestsUsed: 4, requestsBalance: 12 });
+  });
+});
+
+describe("durable chat settlement", () => {
+  async function begin(sessionId: string, used: number, unlimited = false) {
+    await db.insert(usersTable).values({
+      sessionId, requestsUsed: used, requestsBalance: 8,
+      email: unlimited ? "UNLIMITED@example.org" : null,
+    });
+    const [conv] = await db.insert(conversations).values({ sessionId, title: "lease" }).returning();
+    const context = requestContext(sessionId, "subject:self", false, [], "natal");
+    const params = { sessionId, conversationId: conv.id, content: "test", context, expectedLastId: 0, requestCost: 2 };
+    const charge = await commitMessageSend(params);
+    await expect(commitMessageSend(params)).rejects.toBeInstanceOf(RequestConflict);
+    return { charge, params };
+  }
+
+  it.each([
+    ["free", 0, 0, false],
+    ["mixed", 2, 1, false],
+    ["paid", 4, 2, false],
+    ["unlimited", 10, 0, true],
+  ] as const)("recovers %s exactly once after a crash", async (tier, used, paid, unlimited) => {
+    const sessionId = "crash-" + tier;
+    const { charge, params } = await begin(sessionId, used, unlimited);
+    expect(charge).toMatchObject({ paidUnits: paid, unlimited });
+    expect(await profile(sessionId)).toMatchObject({ requestsUsed: used + 2, requestsBalance: 8 - paid });
+    expect((await reconcilePending()).recovered).toBe(0);
+    await db.update(messages).set({ createdAt: new Date(Date.now() - 300000) }).where(eq(messages.id, charge.messageId));
+    expect(await renewMessageLease(charge.messageId, params.context.calculationId)).toBe(true);
+    expect((await reconcilePending()).recovered).toBe(0);
+    await db.update(messages).set({ chatContext: params.context }).where(eq(messages.id, charge.messageId));
+    const scans = await Promise.all([reconcilePending(), reconcilePending()]);
+    expect(scans[0].recovered + scans[1].recovered).toBe(1);
+    expect(await compensateMessageCharge(charge, sessionId, "late")).toBe(false);
+    expect(await renewMessageLease(charge.messageId, params.context.calculationId)).toBe(false);
+    expect(await profile(sessionId)).toMatchObject({ requestsUsed: used, requestsBalance: 8 });
+    const [row] = await db.select().from(messages).where(eq(messages.id, charge.messageId));
+    expect(row.chatContext?.status).toBe("failed");
+    const ledger = await db.select().from(requestLedgerTable).where(eq(requestLedgerTable.sessionId, sessionId)).orderBy(requestLedgerTable.id);
+    expect(ledger.map(r => [r.type, r.amount, r.metadata?.paidUnits])).toEqual([["charge", 2, paid], ["refund", 2, paid]]);
+    await expect(commitMessageSend({ ...params, expectedLastId: row.id })).rejects.toBeInstanceOf(RequestConflict);
+    const retry = await commitMessageSend({ ...params, expectedLastId: row.id, context: { ...params.context, requestId: "new" } });
+    expect(await compensateMessageCharge(retry, sessionId, "provider_error")).toBe(true);
+    expect(await profile(sessionId)).toMatchObject({ requestsUsed: used, requestsBalance: 8 });
+  });
+
+  it("rolls back failed refund writes and retries when the database recovers", async () => {
+    const { charge } = await begin("rollback-recovery", 4);
+    await db.update(messages).set({ createdAt: new Date(0) }).where(eq(messages.id, charge.messageId));
+    await pool!.query("ALTER TABLE request_ledger ADD CONSTRAINT temporary_failure CHECK (type <> 'refund') NOT VALID");
+    try {
+      expect((await reconcilePending()).recovered).toBe(0);
+      expect(await profile("rollback-recovery")).toMatchObject({ requestsUsed: 6, requestsBalance: 6 });
+    } finally {
+      await pool!.query("ALTER TABLE request_ledger DROP CONSTRAINT temporary_failure");
+    }
+    expect((await reconcilePending()).recovered).toBe(1);
+    expect(await profile("rollback-recovery")).toMatchObject({ requestsUsed: 4, requestsBalance: 8 });
+  });
+
+  it("never compensates a committed answer even if delivery failed", async () => {
+    const { charge, params } = await begin("saved-recovery", 5);
+    const chatContext = { ...params.context, status: "complete" as const };
+    await db.update(messages).set({ chatContext, createdAt: new Date(0) }).where(eq(messages.id, charge.messageId));
+    await db.insert(messages).values({ conversationId: params.conversationId, content: "saved", role: "assistant", chatContext });
+    expect(await compensateMessageCharge(charge, "saved-recovery", "disconnect")).toBe(false);
+    expect((await reconcilePending()).recovered).toBe(0);
+    expect(await profile("saved-recovery")).toMatchObject({ requestsUsed: 7, requestsBalance: 6 });
   });
 });

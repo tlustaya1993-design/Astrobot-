@@ -289,6 +289,19 @@ function alignScrollAfterUserSend(
 }
 
 
+function AnswerProgress() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const start = Date.now();
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <span className="text-sm text-muted-foreground">
+    <span role="status">{seconds < 15 ? "Готовлю ответ" : "Покажу ответ после проверки"}</span>
+    <span aria-hidden="true"> · {seconds} с</span>
+  </span>;
+}
+
 export default function Chat() {
   const reduceMotion = useReducedMotion() ?? false;
   const webVibrateAvailable = useMemo(
@@ -1806,6 +1819,7 @@ export default function Chat() {
                           }
                         />
                       ) : (
+                        isStreamingMsg ? <AnswerProgress /> :
                         <div className="flex space-x-1 py-1 not-prose">
                           <svg className="w-1.5 h-1.5 text-primary typing-dot" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" /></svg>
                           <svg className="w-1.5 h-1.5 text-primary typing-dot" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" /></svg>

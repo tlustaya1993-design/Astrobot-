@@ -85,6 +85,7 @@ export async function mergeAnonymousSessionInto(
       })
       .from(usersTable)
       .where(eq(usersTable.sessionId, sourceSessionId))
+      .for("update")
       .limit(1);
 
     if (!source) return false;

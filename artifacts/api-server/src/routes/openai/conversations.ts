@@ -48,6 +48,7 @@ import {
 import {
   commitMessageSend, RequestConflict,
   compensateMessageCharge,
+  renewMessageLease,
   InsufficientBalanceError,
   type MessageChargeCommit,
 } from "../../lib/billing-ledger.js";
@@ -263,7 +264,19 @@ router.delete("/conversations/:id", async (req, res) => {
     res.status(404).json({ error: "Not found" });
     return;
   }
-  await db.delete(conversations).where(eq(conversations.id, id));
+  const deleted = await db.transaction(async tx => {
+    await tx.select({ id: usersTable.id }).from(usersTable)
+      .where(eq(usersTable.sessionId, sessionId)).for("update");
+    const [active] = await tx.select({ id: messages.id }).from(messages)
+      .where(and(eq(messages.conversationId, id), sql`${messages.chatContext}->>'status' = 'pending'`)).limit(1);
+    if (active) return false;
+    await tx.delete(conversations).where(and(eq(conversations.id, id), eq(conversations.sessionId, sessionId)));
+    return true;
+  });
+  if (!deleted) {
+    res.status(409).json({ error: "Дождитесь завершения ответа перед удалением диалога." });
+    return;
+  }
   res.status(204).end();
 });
 
@@ -645,7 +658,18 @@ router.post("/conversations/:id/messages", async (req, res) => {
     let clientDisconnected = false;
     res.on("close", () => { clientDisconnected = true; });
 
+    const provider = new AbortController();
+    const leaseId = messageCharge.messageId;
+    let renewing = false;
     heartbeat = setInterval(() => {
+      if (!renewing && messageCharge) {
+        renewing = true;
+        void renewMessageLease(leaseId, ctx.calculationId)
+          .then(active => { if (!active) provider.abort(); })
+          .catch(() => logger.warn({ event: "billing.heartbeat_failed", messageId: leaseId }, "Lease renewal failed"))
+          .finally(() => { renewing = false; });
+      }
+      if (clientDisconnected) return;
       try {
         res.write(": ping\n\n");
       } catch {
@@ -677,62 +701,75 @@ router.post("/conversations/:id/messages", async (req, res) => {
     let exhaustedRetries = false;
 
     try {
-      aiRetry: while (true) {
-        const responseBefore = fullResponse;
-        let completed = false;
-        try {
-          if (hasAnthropicProvider()) {
-            let stopped = false;
-            const stream = meteredClaudeStream({
-              model: ANTHROPIC_CHAT_MODEL,
-              max_tokens: 8192,
-              temperature: CHAT_RESPONSE_TEMPERATURE,
-              system: systemPrompt,
-              messages: llmMessages,
-            }, aiAttempt);
+      // Bound the provider wait even if a stream never emits another event.
+      const generate = async () => {
+        aiRetry: while (true) {
+          provider.signal.throwIfAborted();
+          const responseBefore = fullResponse;
+          let completed = false;
+          try {
+            if (hasAnthropicProvider()) {
+              let stopped = false;
+              const stream = meteredClaudeStream({
+                model: ANTHROPIC_CHAT_MODEL,
+                max_tokens: 8192,
+                temperature: CHAT_RESPONSE_TEMPERATURE,
+                system: systemPrompt,
+                messages: llmMessages,
+              }, aiAttempt, provider.signal);
 
-            for await (const event of stream) {
-              if (event.type === "message_stop") stopped = true;
-              if (event.type === "message_delta") {
-                completed = event.delta.stop_reason === "end_turn" || event.delta.stop_reason === "stop_sequence";
+              for await (const event of stream) {
+                if (event.type === "message_stop") stopped = true;
+                if (event.type === "message_delta") {
+                  completed = event.delta.stop_reason === "end_turn" || event.delta.stop_reason === "stop_sequence";
+                }
+                if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+                  fullResponse += event.delta.text;
+                }
               }
-              if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
-                fullResponse += event.delta.text;
+              completed = completed && stopped;
+            } else {
+              const stream = meteredOpenAIStream({
+                model: process.env.OPENAI_CHAT_MODEL || "gpt-4o-mini",
+                temperature: CHAT_RESPONSE_TEMPERATURE,
+                stream: true,
+                messages: [{ role: "system", content: systemPrompt }, ...llmMessages],
+              }, aiAttempt, provider.signal);
+
+              for await (const chunk of stream) {
+                if (chunk.choices?.[0]?.finish_reason === "stop") completed = true;
+                const delta = chunk.choices?.[0]?.delta?.content;
+                if (typeof delta === "string" && delta.length > 0) {
+                  fullResponse += delta;
+                }
               }
             }
-            completed = completed && stopped;
-          } else {
-            const stream = meteredOpenAIStream({
-              model: process.env.OPENAI_CHAT_MODEL || "gpt-4o-mini",
-              temperature: CHAT_RESPONSE_TEMPERATURE,
-              stream: true,
-              messages: [{ role: "system", content: systemPrompt }, ...llmMessages],
-            }, aiAttempt);
 
-            for await (const chunk of stream) {
-              if (chunk.choices?.[0]?.finish_reason === "stop") completed = true;
-              const delta = chunk.choices?.[0]?.delta?.content;
-              if (typeof delta === "string" && delta.length > 0) {
-                fullResponse += delta;
-              }
+            if (!completed || !fullResponse.slice(responseBefore.length).trim()) throw new Error("Incomplete generation");
+            break aiRetry;
+          } catch (aiErr) {
+            const nothingSentYet = fullResponse === responseBefore;
+            if (nothingSentYet && isRateLimitError(aiErr) && aiAttempt < MAX_RATE_LIMIT_RETRIES) {
+              aiAttempt++;
+              logger.warn({ attempt: aiAttempt }, "Rate limit hit, retrying AI call");
+              await new Promise((r) => setTimeout(r, 2000 * aiAttempt));
+              continue aiRetry;
             }
+            exhaustedRetries = isRateLimitError(aiErr) && aiAttempt >= MAX_RATE_LIMIT_RETRIES;
+            throw aiErr;
           }
-
-          if (!completed || !fullResponse.slice(responseBefore.length).trim()) throw new Error("Incomplete generation");
-          break aiRetry;
-        } catch (aiErr) {
-          const nothingSentYet = fullResponse === responseBefore;
-          if (nothingSentYet && isRateLimitError(aiErr) && aiAttempt < MAX_RATE_LIMIT_RETRIES) {
-            aiAttempt++;
-            logger.warn({ attempt: aiAttempt }, "Rate limit hit, retrying AI call");
-            await new Promise((r) => setTimeout(r, 2000 * aiAttempt));
-            continue aiRetry;
-          }
-          exhaustedRetries = isRateLimitError(aiErr) && aiAttempt >= MAX_RATE_LIMIT_RETRIES;
-          throw aiErr;
         }
+      };
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([generate(), new Promise<never>((_, reject) => {
+          provider.signal.addEventListener("abort", () => reject(new Error("Incomplete generation")), { once: true });
+          deadline = setTimeout(() => provider.abort(), 10 * 60_000);
+        })]);
+      } finally {
+        clearTimeout(deadline);
+        clearInterval(heartbeat);
       }
-
       checkAnswer(fullResponse, evidence);
       fullResponse = unknownTimePreface + limitation + fullResponse;
       const safetyNotes = safetyNotesForAnswer(normalizedContent, fullResponse);

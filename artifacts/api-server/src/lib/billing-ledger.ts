@@ -182,25 +182,36 @@ export async function commitMessageSend(
   });
 }
 
-/** Compensating ledger entry after failed generation — idempotent per message. */
+// Database time is shared by all instances. A missing heartbeat (old rows
+// or a crash immediately after charge) starts the lease at insertion.
+const pending = sql`${messages.role} = 'user' AND ${messages.chatContext}->>'status' = 'pending'`;
+const expired = sql`coalesce(to_timestamp((${messages.chatContext}->>'heartbeat')::double precision),
+  ${messages.createdAt}) < clock_timestamp() - interval '120 seconds'`;
+
+export async function renewMessageLease(id: number, calculationId: string) {
+  const rows = await db.update(messages)
+    .set({ chatContext: sql`jsonb_set(${messages.chatContext}, '{heartbeat}', to_jsonb(extract(epoch from clock_timestamp())))` })
+    .where(and(eq(messages.id, id), pending,
+      sql`${messages.chatContext}->>'calculationId' = ${calculationId}`))
+    .returning({ id: messages.id });
+  return rows.length === 1;
+}
+
 export async function compensateMessageCharge(
   charge: MessageChargeCommit,
   sessionId: string,
   reason: string,
   database: DbClient = db,
 ): Promise<boolean> {
+  return settleFailure(charge.messageId, sessionId, reason, false, database);
+}
 
-
+async function settleFailure(messageId: number, sessionId: string, reason: string,
+  staleOnly: boolean, database: DbClient) {
   try {
     return await database.transaction(async (tx) => {
-      const refundKey = `refund:msg:${charge.messageId}`;
-      const [existing] = await tx
-        .select({ id: requestLedgerTable.id })
-        .from(requestLedgerTable)
-        .where(eq(requestLedgerTable.idempotencyKey, refundKey))
-        .limit(1);
-      if (existing) return false;
-
+      if (staleOnly) await tx.execute(sql`SET LOCAL lock_timeout = '2s'`);
+      const refundKey = `refund:msg:${messageId}`;
       const [owner] = await tx
         .select({ id: usersTable.id })
         .from(usersTable)
@@ -209,15 +220,32 @@ export async function compensateMessageCharge(
         .limit(1);
       if (!owner) return false;
 
-      const [request] = await tx.select({ context: messages.chatContext }).from(messages)
-        .where(eq(messages.id, charge.messageId)).for("update");
-      if (request?.context) {
-        if (request.context.status !== "pending") return false;
-        await tx.update(messages).set({ chatContext: { ...request.context, status: "failed" } })
-          .where(eq(messages.id, charge.messageId));
+      // Same lock order as send. Re-evaluate the lease under the row lock:
+      // successful persistence and compensation cannot both win.
+      const [request] = await tx.select({ context: messages.chatContext, conversationId: messages.conversationId })
+        .from(messages).where(and(eq(messages.id, messageId), eq(messages.role, "user"),
+          staleOnly ? and(pending, expired) : undefined)).for("update");
+      if (!request || (request.context && request.context.status !== "pending")) return false;
+      const [bound] = await tx.select({ id: conversations.id }).from(conversations)
+        .where(and(eq(conversations.id, request.conversationId), eq(conversations.sessionId, sessionId)));
+      if (!bound) return false;
+      const [debit] = await tx.select().from(requestLedgerTable)
+        .where(eq(requestLedgerTable.idempotencyKey, `charge:msg:${messageId}`));
+      const paid = debit?.metadata?.paidUnits;
+      if (!debit || debit.type !== "charge" || debit.metadata?.conversationId !== request.conversationId ||
+          typeof paid !== "number" || !Number.isInteger(paid) || paid < 0 || paid > debit.amount ||
+          debit.amount <= 0 || (debit.metadata?.unlimited && paid !== 0)) {
+        throw new Error("Missing or inconsistent debit");
       }
-      if (charge.unlimited) return false;
-
+      const [existing] = await tx.select({ id: requestLedgerTable.id }).from(requestLedgerTable)
+        .where(eq(requestLedgerTable.idempotencyKey, refundKey));
+      if (existing) return false;
+      if (request.context) {
+        await tx.update(messages).set({ chatContext: { ...request.context, status: "failed" } })
+          .where(eq(messages.id, messageId));
+      }
+      // Unlimited calls still increment requestsUsed. Reverse usage, never add credit.
+      const charge = { messageId, paidUnits: paid, requestCost: debit.amount };
       await tx
         .update(usersTable)
         .set({
@@ -235,7 +263,7 @@ export async function compensateMessageCharge(
         idempotencyKey: refundKey,
         refType: "message",
         refId: String(charge.messageId),
-        metadata: { paidUnits: charge.paidUnits, reason },
+        metadata: { ...debit.metadata, reason },
       });
 
       logger.info(
@@ -255,9 +283,38 @@ export async function compensateMessageCharge(
     });
   } catch (err) {
     logger.error(
-      { err, sessionId, messageId: charge.messageId, event: "billing.refund_failed" },
+      { err, messageId, event: "billing.refund_failed" },
       "Failed to compensate message charge",
     );
     return false;
   }
+}
+
+// Bounded keyset scan. A broken ledger entry cannot starve the next batch.
+export async function reconcilePending(afterId = 0) {
+  const rows = await db.select({ id: messages.id, sessionId: conversations.sessionId })
+    .from(messages).innerJoin(conversations, eq(messages.conversationId, conversations.id))
+    .where(and(pending, expired, sql`${messages.id} > ${afterId}`))
+    .orderBy(messages.id).limit(50);
+  let recovered = 0;
+  for (const row of rows) {
+    if (await settleFailure(row.id, row.sessionId, "lease_expired", true, db)) recovered++;
+  }
+  if (rows.length) logger.warn({ event: "billing.pending_scan", candidates: rows.length, recovered },
+    "Expired message leases");
+  return { recovered, cursor: rows.length === 50 ? rows[49]!.id : 0 };
+}
+
+export function startPendingRecovery() {
+  let cursor = 0;
+  async function scan() {
+    try {
+      cursor = (await reconcilePending(cursor)).cursor;
+    } catch (err) {
+      logger.error({ err, event: "billing.pending_scan_failed" }, "Will retry pending scan");
+    } finally {
+      setTimeout(scan, cursor ? 1000 : 30000).unref();
+    }
+  }
+  void scan();
 }

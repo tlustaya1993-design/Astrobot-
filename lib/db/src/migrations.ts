@@ -90,6 +90,8 @@ async function applySchemaPatches(pool: Pool): Promise<void> {
     ADD COLUMN IF NOT EXISTS last_hook_topic text
   `);
   await pool.query("ALTER TABLE messages ADD COLUMN IF NOT EXISTS chat_context jsonb");
+  await pool.query(`CREATE INDEX IF NOT EXISTS messages_pending_idx ON messages (id)
+    WHERE role = 'user' AND chat_context->>'status' = 'pending'`);
   await pool.query(`
     ALTER TABLE messages
     ADD COLUMN IF NOT EXISTS message_type text DEFAULT 'chat'

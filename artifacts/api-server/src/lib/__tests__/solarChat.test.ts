@@ -18,7 +18,7 @@ import {
 import router from "../../routes/openai/conversations.js";
 
 import { eq } from "drizzle-orm";
-import { compensateMessageCharge } from "../billing-ledger.js";
+import { reconcilePending, compensateMessageCharge } from "../billing-ledger.js";
 const output = vi.hoisted(() => ({
   claude: false,
   text: "1. Важно сохранить резерв.\n2. Обсудите совместный бюджет.",
@@ -298,3 +298,36 @@ it("checks Claude output and requires a complete terminal event", async () => {
     output.claude = false;
   }
 }, 15000);
+
+it("fences late provider output after recovery and allows a long new response", async () => {
+  const [chat] = await db.insert(conversations).values({ sessionId: "owner", title: "late" }).returning();
+  const balance = async () => {
+    const [row] = await db.select().from(usersTable).where(eq(usersTable.sessionId, "owner"));
+    return [row.requestsUsed, row.requestsBalance];
+  };
+  const initial = await balance();
+  output.finish = "stop";
+  output.text = "Late answer";
+  let release!: () => void;
+  output.wait = new Promise<void>(resolve => { release = resolve; });
+  const count = inputs.length;
+  const late = send(chat.id, "Натальная карта", null);
+  try {
+    await vi.waitFor(() => expect(inputs.length).toBe(count + 1), { timeout: 5000 });
+    await db.update(messages).set({ createdAt: new Date(0) }).where(eq(messages.conversationId, chat.id));
+    expect((await reconcilePending()).recovered).toBe(1);
+  } finally {
+    release();
+  }
+  const rejected = await late;
+  expect(rejected).not.toContain("Late answer");
+  expect(rejected).not.toContain('"done":true');
+  expect(await balance()).toEqual(initial);
+  output.text = "Обсудите свои приоритеты. ".repeat(600) + "Конец разбора.";
+  const result = await send(chat.id, "Натальная карта", null);
+  expect(result).toContain("Конец разбора.");
+  expect(result).toContain('"done":true');
+  const rows = await db.select().from(messages).where(eq(messages.conversationId, chat.id)).orderBy(messages.id);
+  expect(rows.map(row => row.chatContext?.status)).toEqual(["failed", "complete", "complete"]);
+  expect(rows[2].content).toContain(output.text);
+}, 30000);
