@@ -37,6 +37,7 @@ export async function commitMessageSend(
     sessionId: string;
     conversationId: number;
     content: string;
+    subjectKey?: string;
     requestCost: number;
   },
   database: DbClient = db,
@@ -71,6 +72,7 @@ export async function commitMessageSend(
         conversationId: params.conversationId,
         role: "user",
         content: params.content,
+        messageType: params.subjectKey ?? "chat",
       })
       .returning({ id: messages.id });
 

@@ -7,9 +7,11 @@ import { meteredClaudeMessage } from "./metered-model.js";
 import { logger } from "./logger.js";
 import { ensureYearReadingFootnote, TETIA_YEAR_FOOTNOTE } from "./tetia-intake.js";
 import {
-  safeBuildSystemPrompt,
+  buildSystemPrompt,
   type ForecastAnchor,
 } from "../routes/openai/conversations.js";
+
+import { solarPeriod, forecastRequest } from "./forecast.js";
 
 const CHAT_MODEL = resolveClaudeModelId(
   process.env.ANTHROPIC_CHAT_MODEL?.trim() ||
@@ -45,21 +47,16 @@ export async function generateTetiaYearReading(profile: ReadingProfile): Promise
     throw new Error("LLM_UNAVAILABLE");
   }
 
-  const timeNote = profile.birthTimeUnknown
-    ? "\n\nВремя рождения неизвестно: в расчёте стоит 12:00. В начале коротко скажи, что дома и часовые тайминги из-за этого приблизительные. Не выдавай их за точный факт."
-    : "";
-
-  const system = safeBuildSystemPrompt(
-    profile,
-    null,
-    [],
-    false,
-    [],
-    null,
-    false,
-    false,
-    null,
-    tetiaForecastAnchor(),
+  const timed = !profile.birthTimeUnknown && !!profile.birthTime &&
+    profile.birthLat != null && profile.birthLng != null;
+  const request = timed ? YEAR_REQUEST : `Разбери натальные положения без домов и транзиты на начало ${TETIA_FORECAST_YEAR} года. Время или место неизвестно. Не указывай соляр, дома, дирекции и точные сроки.`;
+  const snapshot = tetiaForecastAnchor();
+  const anchor = timed
+    ? { ...solarPeriod(profile, forecastRequest(`Соляр ${snapshot.year}`)), asOf: snapshot.asOf }
+    : { ...snapshot, snapshotOnly: true };
+  const system = buildSystemPrompt(
+    profile, null, [], false, [], null, false, false, null,
+    anchor, timed ? request : "натал",
   );
 
   const response = await meteredClaudeMessage("tetia_year_reading", {
@@ -67,9 +64,10 @@ export async function generateTetiaYearReading(profile: ReadingProfile): Promise
     max_tokens: 8192,
     temperature: 0.2,
     system,
-    messages: [{ role: "user", content: YEAR_REQUEST + timeNote }],
+    messages: [{ role: "user", content: request }],
   });
 
+  if (response.stop_reason !== "end_turn" && response.stop_reason !== "stop_sequence") throw new Error("LLM_INCOMPLETE");
   const block = response.content.find((part) => part.type === "text");
   const text = block && block.type === "text" ? block.text.trim() : "";
   if (!text) {

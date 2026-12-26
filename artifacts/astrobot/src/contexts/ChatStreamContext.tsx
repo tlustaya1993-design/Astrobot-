@@ -189,9 +189,8 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
         sessionId,
         contactExtendedMode: Boolean(contactExtendedMode),
       };
-      if (contactId != null) {
-        body.contactId = contactId;
-      }
+      // null explicitly selects self. Older clients may omit the field.
+      body.contactId = contactId ?? null;
 
       let res!: Response;
       let htmlRetryCount = 0;
@@ -326,6 +325,7 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
         commitMsg(assistantMsg);
       };
 
+      let receivedDone = false;
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -357,14 +357,14 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
                   typeof data.error === "string" ? data.error : "Generation failed";
                 break;
               }
-              if (data.done) break;
+              if (data.done) { receivedDone = true; break; }
             } catch {
               /* ignore malformed SSE chunks */
             }
           }
         }
 
-        if (streamError) break;
+        if (streamError || receivedDone) break;
       }
 
       if (flushTimer) {
@@ -378,6 +378,7 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
         throw new Error(streamError);
       }
 
+      if (!receivedDone) throw new Error("Соединение прервано. Ответ не завершён.");
       setFailureCount(0);
       recordChatAiSuccess(getSessionId());
       queryClient.invalidateQueries({ queryKey: getGetOpenaiConversationQueryKey(targetId) });
