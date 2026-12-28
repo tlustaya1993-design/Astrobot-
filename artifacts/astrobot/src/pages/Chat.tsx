@@ -503,7 +503,8 @@ export default function Chat() {
     if (localMessagesForView.length === 0) return persisted;
     if (persisted.length === 0) return localMessagesForView;
     const pendingLocal = localMessagesForView.filter(
-      (lm) => !persisted.some((pm) => isLikelySameMessage(pm, lm)),
+      (lm) => !persisted.some((pm) => isLikelySameMessage(pm, lm)
+        || (lm.role === "user" && pm.role === "user" && pm.content === lm.content)),
     );
     return [...persisted, ...pendingLocal];
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -996,6 +997,18 @@ export default function Chat() {
   const pendingCity = conversation?.messages.at(-1) as (Delivery & { solarCard?: CityPrompt }) | undefined;
   const cityCard = pendingCity?.subject === (selectedContactId == null ? "subject:self" : "subject:contact:" + selectedContactId)
     ? pendingCity.solarCard : undefined;
+  const solarCardKey = cityCard ? `${cityCard.deliveryId}:${cityCard.step ?? "city"}:${cityCard.confirmDate ?? ""}` : "";
+  const scrolledSolarCard = useRef("");
+  useLayoutEffect(() => {
+    if (!solarCardKey || scrolledSolarCard.current === solarCardKey) return;
+    const container = messagesScrollRef.current;
+    const card = container?.querySelector("[data-solar-card]") as HTMLElement | null;
+    if (!container || !card) return;
+    scrolledSolarCard.current = solarCardKey;
+    const top = topWithinScrollParent(card, container);
+    const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight);
+    container.scrollTop = Math.max(0, Math.min(top - 8, maxScroll));
+  }, [solarCardKey, conversation?.messages, localMessagesForView.length]);
   const cityPreflight = !!cityCard || /соляр(?!н\S*\s+дуг)|солнечн\S*\s+возвращени|solar return/i.test(inputValue);
   const cannotAffordNext =
     !cityPreflight && Boolean(inputValue.trim())
@@ -1060,6 +1073,14 @@ export default function Chat() {
     try {
       await sendMessage(cityCard.original, selectedContactId, contactExtendedMode, conversationId,
         { deliveryId: cityCard.deliveryId, place });
+    } finally { sending.current = false; }
+  };
+  const choosePeriod = async (year: number) => {
+    if (!cityCard || isStreaming || sending.current) return;
+    sending.current = true;
+    try {
+      await sendMessage(cityCard.original, selectedContactId, contactExtendedMode, conversationId,
+        { deliveryId: cityCard.deliveryId, year });
     } finally { sending.current = false; }
   };
   const submitQuestion = async () => {
@@ -1768,7 +1789,7 @@ export default function Chat() {
               if ((msg as { solarCard?: CityPrompt }).solarCard) {
                 return cityCard && !isStreaming ? (
                   <div key={msg.id} data-chat-row="assistant" className="mt-3.5">
-                    <SolarCityCard card={cityCard} question={msg.content} busy={isStreaming} onSelect={chooseCity}/>
+                    <SolarCityCard card={cityCard} question={msg.content} busy={isStreaming} onSelect={chooseCity} onPeriod={choosePeriod}/>
                   </div>
                 ) : null;
               }

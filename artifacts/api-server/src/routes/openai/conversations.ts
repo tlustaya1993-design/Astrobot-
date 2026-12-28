@@ -1,7 +1,7 @@
 import { birthdayConflict } from "../../lib/birthday.js";
 import { randomUUID } from "node:crypto";
 import type { SolarCard, SolarPlace } from "@workspace/db";
-import { applyPlace, cityQuestion, confirmPlace, homePlace, parsePlace, textPlace } from "../../lib/solar-place.js";
+import { applyPlace, cityQuestion, confirmPlace, homePlace, parsePlace, periodQuestion, rememberedPlaces, textPlace } from "../../lib/solar-place.js";
 import { checkAnswer, UnverifiedAnswer, type Evidence } from "../../lib/answer-check.js";
 import { scopedHistory, dialogue, contextText, personalMemory, requestContext } from "../../lib/chat-context.js";
 import { Router, type IRouter } from "express";
@@ -28,7 +28,7 @@ import {
   type ChartValidationResult,
 } from "../../lib/astrology.js";
 import {
-  CalculationUnavailable, forecastRequest, leavesSolarPlace, verifyFreshReturn, requireLayers, selectSubject, solarPeriod, subjectKey,
+  CalculationUnavailable, forecastRequest, leavesSolarPlace, verifyFreshReturn, requireLayers, selectSubject, solarPeriod, solarWindows, subjectKey,
   type ForecastAnchor,
 } from "../../lib/forecast.js";
 export type { ForecastAnchor } from "../../lib/forecast.js";
@@ -234,6 +234,39 @@ function publicMessage({ chatContext, ...message }: typeof messages.$inferSelect
 
 function visibleMessages(rows: (typeof messages.$inferSelect)[]) {
   return rows.filter((m, i) => m.messageType !== "solar_location" || i === rows.length - 1).map(publicMessage);
+}
+
+async function offerSolarChoice(input: {
+  conversationId: number;
+  lastId?: number;
+  contactId: number | null;
+  extended: boolean;
+  subject: string;
+  content: string;
+  prompt: string;
+  context: ReturnType<typeof requestContext>;
+  card: SolarCard;
+}) {
+  return db.transaction(async (tx) => {
+    await tx.select({ id: conversations.id }).from(conversations).where(eq(conversations.id, input.conversationId)).for("update");
+    const rows = await tx.select().from(messages).where(eq(messages.conversationId, input.conversationId))
+      .orderBy(desc(messages.id)).limit(6);
+    const tail = rows[0];
+    if (tail?.id !== input.lastId || tail?.chatContext?.status === "pending") return false;
+    await tx.update(conversations).set({ contactId: input.contactId, contactExtendedMode: input.extended })
+      .where(eq(conversations.id, input.conversationId));
+    const saved = rows.find((row) => row.role === "user" && row.content === input.content && !row.chatContext?.requestId);
+    if (!saved) {
+      await tx.insert(messages).values({
+        conversationId: input.conversationId, role: "user", content: input.content, messageType: input.subject,
+      });
+    }
+    await tx.insert(messages).values({
+      conversationId: input.conversationId, role: "assistant", messageType: "solar_location",
+      content: input.prompt, chatContext: { ...input.context, status: "location", solarCard: input.card },
+    });
+    return true;
+  });
 }
 
 router.get("/conversations/:id", async (req, res) => {
@@ -444,7 +477,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
     .orderBy(desc(messages.id)).limit(1);
   const waiting = last?.chatContext?.subject === subject ? last.chatContext.solarCard : undefined;
   if (req.body.solarReply != null && (!waiting || req.body.solarReply !== waiting.deliveryId)) {
-    res.status(409).json({ error: "Выбор города уже обработан. Обнови диалог." });
+    res.status(409).json({ error: "Выбор уже обработан. Обнови диалог." });
     return;
   }
   const card = waiting && (req.body.solarReply || !leavesSolarPlace(normalizedContent))
@@ -570,8 +603,31 @@ router.post("/conversations/:id/messages", async (req, res) => {
   let solarHeader = "";
   let moved = false;
   if (plan.isSolar) {
+    const periods = solarWindows(selected.birthDate);
+    const requestedYear = Number(req.body.solarYear);
+    const pickedYear = card?.step === "period" && periods.some((item) => item.year === requestedYear)
+      ? requestedYear : undefined;
+    if (plan.year == null && !plan.next && !plan.current && pickedYear == null && card?.step !== "city") {
+      if (!selected.birthTime || ("birthTimeUnknown" in selected && selected.birthTimeUnknown) || selected.birthLat == null || selected.birthLng == null) {
+        throw new CalculationUnavailable();
+      }
+      const prompt = periodQuestion();
+      const data: SolarCard = {
+        deliveryId: requestId ?? randomUUID(), original: normalizedContent, step: "period", periods,
+        birth: { label: selected.birthPlace || "Место рождения", lat: selected.birthLat, lng: selected.birthLng },
+      };
+      const inserted = await offerSolarChoice({
+        conversationId: id, lastId: last?.id, contactId: effectiveContactId, extended: nextExtended, subject,
+        content: normalizedContent, prompt, card: data,
+        context: requestContext(undefined, subject, nextExtended, [], "solar"),
+      });
+      if (!inserted) { res.status(409).json({ error: "Диалог изменился. Обнови страницу." }); return; }
+      res.status(202).json({ solarCard: data, prompt });
+      return;
+    }
+    const forcedYear = pickedYear ?? (card ? last.chatContext!.year : plan.year);
     try {
-      forecast = solarPeriod(selected, card ? { ...plan, year: last.chatContext!.year, next: false } : plan);
+      forecast = solarPeriod(selected, forcedYear != null ? { ...plan, year: forcedYear, next: false } : plan);
     } catch (error) {
       const validation = error instanceof Error && /^Invalid solar (return$|position|aspects)/.test(error.message);
       logger.warn({ event: validation ? "chart.validation_failed" : "chart.unavailable", method: "solar" },
@@ -587,14 +643,16 @@ router.post("/conversations/:id/messages", async (req, res) => {
     const previousPlace = saved?.ctx?.solarPlace;
     const birth = { label: selected.birthPlace || "Место рождения", lat: selected.birthLat!, lng: selected.birthLng! };
     const home = contactProfile ? undefined : homePlace([{content:normalizedContent}, ...userMemories]);
+    const places = contactProfile ? [] : rememberedPlaces(userMemories, previousPlace);
     const uncertain = /(?:пока )?не знаю|не определил/i.test(reply || normalizedContent);
     const change = /другой город|измени.*город|сменить город|поменя.*город/i.test(normalizedContent);
+    const remembered = places.find((place) => place.label === reply);
     const explicit = req.body.solarPlace ? parsePlace(req.body.solarPlace) :
-      card && /^(?:да|подтверждаю|продолжить)[.!]?$/i.test(reply) ? card.candidate :
-      /(?:городе?|мест[ое]) рождения/i.test(reply || normalizedContent) ? birth :
-      /(?:городе?|мест[ое]) проживания/i.test(reply || normalizedContent) ? home :
-      textPlace(reply || normalizedContent, !!card || /пересчита|сменить город|поменяй город/i.test(normalizedContent));
-    solarPlace = explicit ?? (card || uncertain || change ? undefined : previousPlace);
+      card?.step === "city" && /^(?:да|подтверждаю|продолжить)[.!]?$/i.test(reply) ? card.candidate :
+      remembered ??
+      (/город проживания/i.test(reply || normalizedContent) ? home :
+      textPlace(reply || normalizedContent, card?.step === "city" || /пересчита|сменить город|поменяй город/i.test(normalizedContent)));
+    solarPlace = explicit ?? (card?.step === "city" || uncertain || change ? undefined : previousPlace);
     if (solarPlace && !req.body.solarPlace && (uncertain || card?.uncertain)) solarPlace = { ...solarPlace, provisional: true };
     const alreadyConfirmed = previousPlace && solarPlace && previousPlace.lat === solarPlace.lat &&
       previousPlace.lng === solarPlace.lng && saved?.ctx?.asOf === forecast.start;
@@ -603,29 +661,15 @@ router.post("/conversations/:id/messages", async (req, res) => {
     if (!solarPlace || confirmDate) {
       const prompt = confirmDate
         ? `Дата солнечного возвращения отличается от дня рождения. Подтверди место на ${confirmDate} — ${solarPlace!.label}. Или выбери другой город.`
-        : card && !uncertain ? "Не удалось однозначно определить город. Выбери его из подсказок или укажи другой город."
-        : cityQuestion(forecast.year, +forecast.asOf > Date.now(), userProfile?.gender, contactProfile?.name);
-      const data: SolarCard = { deliveryId: requestId ?? randomUUID(), original: normalizedContent,
-        birth, home, candidate: solarPlace, confirmDate, uncertain: uncertain || card?.uncertain };
-      const context = requestContext(undefined, subject, nextExtended, [], "solar", forecast);
-      const inserted = await db.transaction(async tx => {
-        await tx.select({ id: conversations.id }).from(conversations).where(eq(conversations.id, id)).for("update");
-        const [tail] = await tx.select().from(messages).where(eq(messages.conversationId, id))
-          .orderBy(desc(messages.id)).limit(1);
-        if (tail?.id !== last?.id || tail?.chatContext?.status === "pending") return false;
-        await tx.update(conversations).set({ contactId: effectiveContactId, contactExtendedMode: nextExtended })
-          .where(eq(conversations.id, id));
-        const prior = tail?.chatContext?.status === "location"
-          ? (await tx.select().from(messages).where(eq(messages.conversationId, id))
-            .orderBy(desc(messages.id)).limit(2))[1]
-          : undefined;
-        if (!(prior?.role === "user" && prior.content === normalizedContent && !prior.chatContext?.requestId)) {
-          await tx.insert(messages).values({ conversationId: id, role: "user", content: normalizedContent,
-            messageType: subject });
-        }
-        await tx.insert(messages).values({ conversationId: id, role: "assistant", messageType: "solar_location",
-          content: prompt, chatContext: { ...context, status: "location", solarCard: data } });
-        return true;
+        : card?.step === "city" && !uncertain ? "Не удалось однозначно определить город. Выбери его из подсказок или укажи другой город."
+        : [periods.find((item) => item.year === forecast!.year)?.label, cityQuestion(forecast!.year, +forecast!.asOf > Date.now(), userProfile?.gender, contactProfile?.name)]
+          .filter(Boolean).join(". ");
+      const data: SolarCard = { deliveryId: requestId ?? randomUUID(), original: normalizedContent, step: "city",
+        birth, home, places, candidate: solarPlace, confirmDate, uncertain: uncertain || card?.uncertain };
+      const inserted = await offerSolarChoice({
+        conversationId: id, lastId: last?.id, contactId: effectiveContactId, extended: nextExtended, subject,
+        content: normalizedContent, prompt, card: data,
+        context: requestContext(undefined, subject, nextExtended, [], "solar", forecast),
       });
       if (!inserted) { res.status(409).json({ error: "Диалог изменился. Обнови страницу." }); return; }
       res.status(202).json({ solarCard: data, prompt });

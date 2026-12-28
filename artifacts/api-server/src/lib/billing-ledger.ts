@@ -93,11 +93,10 @@ export async function commitMessageSend(
 
     const recent = params.context
       ? await tx.select().from(messages).where(eq(messages.conversationId, params.conversationId))
-        .orderBy(sql`${messages.id} desc`).limit(2)
+        .orderBy(sql`${messages.id} desc`).limit(6)
       : [];
-    const unpaid = recent[0]?.chatContext?.status === "location" && recent[1]?.role === "user" &&
-      recent[1].content === params.content && !recent[1].chatContext?.requestId
-      ? recent[1]
+    const unpaid = recent[0]?.chatContext?.status === "location"
+      ? recent.find((row) => row.role === "user" && row.content === params.content && !row.chatContext?.requestId)
       : undefined;
     const [inserted] = unpaid
       ? await tx.update(messages).set({

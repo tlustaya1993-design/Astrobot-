@@ -1,6 +1,6 @@
 import { it, expect } from "vitest";
 import { forecastRequest, solarPeriod } from "../forecast.js";
-import { applyPlace, cityQuestion, confirmPlace, homePlace, localReturn, parsePlace, textPlace } from "../solar-place.js";
+import { applyPlace, cityQuestion, confirmPlace, homePlace, localReturn, parsePlace, rememberedPlaces, textPlace } from "../solar-place.js";
 
 const birth = { birthDate:"1993-11-16", birthTime:"12:00", birthLat:51.48, birthLng:0 };
 const period = () => solarPeriod(birth, forecastRequest("Соляр 2027"));
@@ -36,12 +36,7 @@ it("confirms another calendar date only for the actual location", () => {
 });
 
 it("uses the requested year and subject in past, future and neutral prompts", () => {
-  expect(cityQuestion(2027,true,"female")).toContain("Соляр с дня рождения 2027 до дня рождения 2028");
-  expect(cityQuestion(2027,true,"female")).toContain("ты планируешь встречать свой день рождения в 2027");
-  expect(cityQuestion(2026,false,"female")).toContain("Соляр с дня рождения 2026 до дня рождения 2027");
-  expect(cityQuestion(2024,false,"female")).toContain("ты встретила");
-  expect(cityQuestion(2024,false,"male")).toContain("ты встретил свой");
-  expect(cityQuestion(2024,false)).toContain("прошёл твой день рождения");
+  expect(cityQuestion()).toBe("В каком городе встречать этот соляр?");
   expect(cityQuestion(2024,false,"female","Иван")).toContain("контакта «Иван»");
 });
 
@@ -54,6 +49,8 @@ it("resolves only one city and rejects invalid selection data", () => {
   expect(textPlace("Живу в Казани, соляр 2027 в Сочи")?.label).toBe("Сочи");
   expect(textPlace("Не в Сочи")).toBeUndefined();
   expect(homePlace([{content:"Живу в Казани"}])?.label).toBe("Казань");
+  expect(rememberedPlaces([{content:"Живу в Казани"}], textPlace("Сочи", true)).map(place => [place.hint, place.label]))
+    .toEqual([["Прошлый соляр", "Сочи"], ["Город проживания", "Казань"]]);
   expect(homePlace([{content:"Живу в Сочи"},{content:"Живу в Казани"}])).toBeUndefined();
   for (const p of [{...tokyo,lat:91},{...tokyo,lng:Infinity},{...tokyo,label:"\n"}]) expect(()=>parsePlace(p)).toThrow();
 });

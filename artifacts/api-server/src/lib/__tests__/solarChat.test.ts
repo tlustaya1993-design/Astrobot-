@@ -20,6 +20,7 @@ import * as astrology from "../astrology.js";
 
 import { eq } from "drizzle-orm";
 import { reconcilePending, compensateMessageCharge } from "../billing-ledger.js";
+import { solarWindows } from "../forecast.js";
 const output = vi.hoisted(() => ({
   claude: false,
   text: "1. Важно сохранить резерв.\n2. Обсудите совместный бюджет.",
@@ -465,8 +466,14 @@ it("restores a free city card, resumes the original once and scopes the result t
   expect(await send(id,"Натальная карта",null)).toContain('"done":true');
   expect(await send(id,"Транзиты сегодня",null)).toContain('"done":true');
   const yearId = await create();
-  expect(JSON.parse(await send(yearId, "Соляр 2028", null)).prompt).toContain("2028");
-  const corrected = JSON.parse(await send(yearId, "мой др в 2026", null));
-  expect(corrected.prompt).toContain("дня рождения 2026");
-  expect(corrected.prompt).toContain("прошёл твой день рождения в 2026");
+  const asked = JSON.parse(await send(yearId, "Соляр", null));
+  const windows = solarWindows("1993-11-16");
+  expect(asked.prompt).toBe("Какой период соляра разобрать?");
+  expect(asked.solarCard.periods).toEqual(windows);
+  const chosen = JSON.parse(await send(yearId, "Соляр", null, undefined, false, {
+    solarReply: asked.solarCard.deliveryId, solarYear: windows[0].year,
+  }));
+  expect(chosen.prompt).toBe(`${windows[0].label}. В каком городе встречать этот соляр?`);
+  expect(chosen.solarCard.places?.some((place: {label:string}) => place.label === "Казань")).toBe(true);
+  expect(chosen.solarCard.places?.some((place: {hint?:string}) => place.hint === "Город рождения")).toBe(false);
 }, 30000);
