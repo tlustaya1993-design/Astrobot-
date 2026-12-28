@@ -109,7 +109,7 @@ type ChatStreamContextValue = {
     contactId?: number | null,
     contactExtendedMode?: boolean,
     routeConversationId?: number,
-    solar?: { deliveryId: string; place?: SolarPlace; answer?: string },
+    solar?: { deliveryId: string; place?: SolarPlace; answer?: string; year?: number },
   ) => Promise<number | undefined>;
   clearLocalMessages: () => void;
   removeLocalMessages: (ids: number[]) => void;
@@ -134,7 +134,7 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
     contactId?: number | null,
     contactExtendedMode?: boolean,
     routeConversationId?: number,
-    solar?: { deliveryId: string; place?: SolarPlace; answer?: string },
+    solar?: { deliveryId: string; place?: SolarPlace; answer?: string; year?: number },
   ) => {
     const sessionId = getSessionId();
     let targetId = routeConversationId;
@@ -201,6 +201,7 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
         body.solarReply = solar.deliveryId;
         body.solarPlace = solar.place;
         body.solarAnswer = solar.answer;
+        if (solar.year != null) body.solarYear = solar.year;
       }
       delivery = solar ? { id: solar.deliveryId, finish() {} } : await beginChatRequest(sessionId, targetId, body);
       body.requestId = delivery.id;

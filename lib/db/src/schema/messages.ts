@@ -5,10 +5,14 @@ import { z } from "zod/v4";
 import { conversations } from "./conversations";
 
 // Optional for conversations created before scoped calculations.
-export type SolarPlace = { label: string; lat: number; lng: number; provisional?: boolean };
+export type SolarPlace = { label: string; lat: number; lng: number; provisional?: boolean; hint?: string };
+export type SolarPeriodChoice = { year: number; label: string };
 export type SolarCard = {
   deliveryId: string;
   original: string;
+  step?: "period" | "city";
+  periods?: SolarPeriodChoice[];
+  places?: SolarPlace[];
   birth: SolarPlace;
   home?: SolarPlace;
   candidate?: SolarPlace;

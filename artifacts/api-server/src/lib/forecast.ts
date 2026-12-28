@@ -149,12 +149,10 @@ export function forecastRequest(
   const inherited =
     active?.method === "solar" ? active.year : prior && solar.test(prior) ? yearsIn(prior)[0] : undefined;
   const claimed = solarYearClaim(text);
-  if (isSolar && asked && !next && !current && !years.length && claimed == null && !inherited) {
-    throw new CalculationUnavailable("Уточните, нужен текущий соляр, следующий или соляр на конкретный год?");
-  }
   const periodStart = years.length === 2 && years[1] === years[0] + 1 ? years[0] : undefined;
+  const freshSolar = asked === "solar" && !next && !current && periodStart == null && claimed == null && !(specifyYear && years.length === 1);
   const year = isSolar && !next && !current
-    ? ((specifyYear ? years[0] : undefined) ?? periodStart ?? claimed ?? inherited)
+    ? ((specifyYear ? years[0] : undefined) ?? periodStart ?? claimed ?? (freshSolar ? undefined : inherited))
     : undefined;
   const optional = /без (?:лунар|точн)|не (?:нужен|надо|нужны)/i.test(text);
   const lunar = !optional && /лунар|лунн\S*\s+возвращени/i.test(text);
@@ -173,10 +171,38 @@ export function forecastRequest(
     isSolar,
     year,
     next,
+    current,
     lunar: lunar && !mixed,
     unavailable: unavailable && !mixed,
     limited: (mixed && (lunar || unavailable)) || (isSolar && (month || calendar || /помесячн/i.test(text))),
   };
+}
+
+function leapYear(year: number) {
+  return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+}
+
+function anniversary(birthDate: string, year: number) {
+  const month = birthDate.slice(5, 7);
+  const day = birthDate.slice(8, 10);
+  if (month === "02" && day === "29" && !leapYear(year)) return `${year}-02-28`;
+  return `${year}-${month}-${day}`;
+}
+
+function dotDate(iso: string) {
+  const [year, month, day] = iso.split("-");
+  return `${day}.${month}.${year}`;
+}
+
+export function solarWindows(birthDate: string, now = new Date()) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate) || !Number.isFinite(+now)) return [];
+  const today = now.toISOString().slice(0, 10);
+  let start = now.getUTCFullYear();
+  if (today < anniversary(birthDate, start)) start -= 1;
+  return [start, start + 1].map((year) => ({
+    year,
+    label: `${dotDate(anniversary(birthDate, year))} — ${dotDate(anniversary(birthDate, year + 1))}`,
+  }));
 }
 
 export function solarPeriod(

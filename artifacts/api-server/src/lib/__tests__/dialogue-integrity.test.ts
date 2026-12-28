@@ -64,8 +64,8 @@ describe("dialogue boundaries", () => {
     expect(detectInvitationHookTail("Разбор.\n\nЕсли хочешь, могу посмотреть карьеру.")).toBe(true);
   });
   it("distinguishes calendar, ambiguous, unsupported and mixed requests", () => {
+    expect(forecastRequest("Рассчитай соляр")).toMatchObject({ isSolar: true, year: undefined });
     for (const text of [
-      "Рассчитай соляр",
       "Что меня ждёт в следующем году?",
       "Прогноз на календарный 2027 год",
       "А что будет в апреле?",

@@ -41,24 +41,29 @@ export function homePlace(memories: { content: string }[]) {
   return new Set(candidates.map(p => p.label)).size === 1 ? candidates[0] : undefined;
 }
 
-export function cityQuestion(year: number, future: boolean, gender?: string | null, contact?: string) {
-  const when = future ? "планируешь встречать" : gender === "female" ? "встретила" : "встретил";
-  const question = contact
-    ? "В каком городе " + (future ? "будет" : "был") + " день рождения у контакта «" + contact + "»"
-    : !future && gender !== "female" && gender !== "male"
-      ? "В каком городе прошёл твой день рождения"
-      : "В каком городе ты " + when + " свой день рождения";
-  return (
-    "Соляр с дня рождения " +
-    year +
-    " до дня рождения " +
-    (year + 1) +
-    ". " +
-    question +
-    " в " +
-    year +
-    " году? Это важно для точности расчёта соляра."
-  );
+export function rememberedPlaces(memories: { content: string }[], previous?: SolarPlace) {
+  const found: SolarPlace[] = [];
+  const add = (place: SolarPlace | undefined, hint: string) => {
+    if (!place || found.some((item) => item.label === place.label)) return;
+    found.push({ label: place.label, lat: place.lat, lng: place.lng, hint });
+  };
+  add(previous, "Прошлый соляр");
+  add(homePlace(memories), "Город проживания");
+  for (const memory of memories) {
+    const named = textPlace(memory.content.replace(/^.*?(?:в|во)\s+/i, ""), true);
+    add(named, "Из памяти");
+  }
+  return found.slice(0, 4);
+}
+
+export function periodQuestion() {
+  return "Какой период соляра разобрать?";
+}
+
+export function cityQuestion(_year?: number, _future?: boolean, _gender?: string | null, contact?: string) {
+  return contact
+    ? "В каком городе встречать соляр контакта «" + contact + "»?"
+    : "В каком городе встречать этот соляр?";
 }
 
 export function localReturn(anchor: ForecastAnchor, place: SolarPlace) {

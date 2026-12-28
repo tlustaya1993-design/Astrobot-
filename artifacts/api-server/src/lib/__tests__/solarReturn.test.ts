@@ -8,6 +8,7 @@ import {
   requireLayers,
   selectSubject,
   solarPeriod,
+  solarWindows,
   subjectKey,
   verifyFreshReturn,
 } from "../forecast.js";
@@ -110,6 +111,15 @@ describe("chat preflight", () => {
     expect(solarPeriod(profile, forecastRequest("текущий соляр"), new Date("2026-12-28T12:00:00Z")).year).toBe(2026);
     expect(forecastRequest("мой др в 2026", [], { method: "solar", year: 2027 }).year).toBe(2026);
     expect(forecastRequest("я про 26-27", [], { method: "solar", year: 2027 }).year).toBe(2026);
+    expect(forecastRequest("соляр").year).toBeUndefined();
+    expect(solarWindows("1993-11-16", new Date("2026-12-28T12:00:00Z"))).toEqual([
+      { year: 2026, label: "16.11.2026 — 16.11.2027" },
+      { year: 2027, label: "16.11.2027 — 16.11.2028" },
+    ]);
+    expect(solarWindows("1993-05-14", new Date("2026-03-01T12:00:00Z"))[0]).toEqual({
+      year: 2025, label: "14.05.2025 — 14.05.2026",
+    });
+    expect(solarWindows("2000-02-29", new Date("2027-03-01T12:00:00Z"))[0].label).toBe("28.02.2027 — 29.02.2028");
     for (const q of ["прогноз с января по декабрь 2027", "на ближайшие 12 месяцев", "соляр 2026–2029"]) {
       expect(() => forecastRequest(q)).toThrow(CalculationUnavailable);
     }
