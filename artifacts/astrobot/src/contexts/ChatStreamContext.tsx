@@ -1,3 +1,4 @@
+import type { SolarPlace } from "@/components/SolarCityCard";
 import { beginChatRequest } from "@/lib/chat-request";
 import React, { createContext, useCallback, useContext, useState } from "react";
 import { useLocation } from "wouter";
@@ -108,6 +109,7 @@ type ChatStreamContextValue = {
     contactId?: number | null,
     contactExtendedMode?: boolean,
     routeConversationId?: number,
+    solar?: { deliveryId: string; place?: SolarPlace; answer?: string },
   ) => Promise<number | undefined>;
   clearLocalMessages: () => void;
   removeLocalMessages: (ids: number[]) => void;
@@ -132,6 +134,7 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
     contactId?: number | null,
     contactExtendedMode?: boolean,
     routeConversationId?: number,
+    solar?: { deliveryId: string; place?: SolarPlace; answer?: string },
   ) => {
     const sessionId = getSessionId();
     let targetId = routeConversationId;
@@ -194,7 +197,12 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
       // null explicitly selects self. Older clients may omit the field.
       body.contactId = contactId ?? null;
 
-      delivery = await beginChatRequest(sessionId, targetId, body);
+      if (solar) {
+        body.solarReply = solar.deliveryId;
+        body.solarPlace = solar.place;
+        body.solarAnswer = solar.answer;
+      }
+      delivery = solar ? { id: solar.deliveryId, finish() {} } : await beginChatRequest(sessionId, targetId, body);
       body.requestId = delivery.id;
       let res!: Response;
       let htmlRetryCount = 0;
@@ -212,6 +220,13 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
         });
         clearRequestTimeout();
 
+        if (res.status === 202) {
+          delivery.finish();
+          setLocalMessages(prev => prev.filter(m => m.id !== streamingAssistantId && m.id !== tempUserMsg.id));
+          await queryClient.invalidateQueries({ queryKey: getGetOpenaiConversationQueryKey(targetId) });
+          queryClient.invalidateQueries({ queryKey: getListOpenaiConversationsQueryKey() });
+          return targetId;
+        }
         if (!res.ok) {
           if (res.status >= 400 && res.status < 500 && res.status !== 409) delivery.finish();
           const raw = await res.text();

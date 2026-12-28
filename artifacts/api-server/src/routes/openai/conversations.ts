@@ -1,4 +1,7 @@
 import { birthdayConflict } from "../../lib/birthday.js";
+import { randomUUID } from "node:crypto";
+import type { SolarCard, SolarPlace } from "@workspace/db";
+import { applyPlace, cityQuestion, confirmPlace, homePlace, parsePlace, textPlace } from "../../lib/solar-place.js";
 import { checkAnswer, UnverifiedAnswer, type Evidence } from "../../lib/answer-check.js";
 import { scopedHistory, dialogue, contextText, personalMemory, requestContext } from "../../lib/chat-context.js";
 import { Router, type IRouter } from "express";
@@ -159,7 +162,7 @@ router.get("/conversations", async (req, res) => {
       contactExtendedMode: conversations.contactExtendedMode,
       createdAt: conversations.createdAt,
       lastMessageAt: lastActivityExpr,
-      hasQuestions: sql<boolean>`count(*) filter (where ${messages.role} = 'user') > 0`,
+      hasQuestions: sql<boolean>`count(*) filter (where ${messages.role} = 'user' or ${messages.messageType} = 'solar_location') > 0`,
       contactName: contactsTable.name,
       contactRelation: contactsTable.relation,
       contactAvatarJson: contactsTable.avatarJson,
@@ -225,7 +228,12 @@ router.post("/conversations", async (req, res) => {
 });
 
 function publicMessage({ chatContext, ...message }: typeof messages.$inferSelect) {
-  return { ...message, status: chatContext?.status, subject: chatContext?.subject, requestId: chatContext?.requestId };
+  return { ...message, status: chatContext?.status, subject: chatContext?.subject, requestId: chatContext?.requestId,
+    solarCard: chatContext?.solarCard };
+}
+
+function visibleMessages(rows: (typeof messages.$inferSelect)[]) {
+  return rows.filter((m, i) => m.messageType !== "solar_location" || i === rows.length - 1).map(publicMessage);
 }
 
 router.get("/conversations/:id", async (req, res) => {
@@ -248,7 +256,7 @@ router.get("/conversations/:id", async (req, res) => {
     .where(eq(messages.conversationId, id))
     .orderBy(messages.createdAt);
   res.setHeader("Cache-Control", "private, no-store");
-  res.json({ ...conv, messages: msgs.map(publicMessage) });
+  res.json({ ...conv, messages: visibleMessages(msgs) });
 });
 
 router.delete("/conversations/:id", async (req, res) => {
@@ -357,7 +365,7 @@ router.get("/conversations/:id/messages", async (req, res) => {
     .from(messages)
     .where(eq(messages.conversationId, id))
     .orderBy(messages.createdAt);
-  res.json(msgs.map(publicMessage));
+  res.json(visibleMessages(msgs));
 });
 
 router.post("/conversations/:id/messages", async (req, res) => {
@@ -374,7 +382,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
     res.status(400).json({ error: "Поле content должно быть строкой" });
     return;
   }
-  const normalizedContent = content.trim();
+  let normalizedContent = content.trim();
   if (!normalizedContent) {
     res.status(400).json({ error: "Сообщение не может быть пустым" });
     return;
@@ -394,11 +402,12 @@ router.post("/conversations/:id/messages", async (req, res) => {
     return;
   }
 
-  const requestId = req.body.requestId;
+  let requestId = req.body.requestId;
   if (requestId !== undefined && (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{16,80}$/.test(requestId))) {
     res.status(400).json({ error: "Некорректный идентификатор запроса." });
     return;
   }
+  let locked = false;
   let messageCharge: MessageChargeCommit | null = null;
 
   try {
@@ -431,6 +440,22 @@ router.post("/conversations/:id/messages", async (req, res) => {
   }
 
   const subject = subjectKey(effectiveContactId);
+  const [last] = await db.select().from(messages).where(eq(messages.conversationId, id))
+    .orderBy(desc(messages.id)).limit(1);
+  const waiting = last?.chatContext?.subject === subject ? last.chatContext.solarCard : undefined;
+  if (req.body.solarReply != null && (!waiting || req.body.solarReply !== waiting.deliveryId)) {
+    res.status(409).json({ error: "Выбор города уже обработан. Обнови диалог." });
+    return;
+  }
+  const card = waiting && (req.body.solarReply || !/соляр|натал|транзит|синастри|прогноз/i.test(normalizedContent))
+    ? waiting : undefined;
+  const reply = card ? (typeof req.body.solarAnswer === "string" ? req.body.solarAnswer.slice(0, 300) :
+    req.body.solarPlace ? "" : normalizedContent) : "";
+  if (card) {
+    normalizedContent = card.original;
+    requestId = card.deliveryId;
+    nextExtended = last.chatContext!.extended;
+  }
   if (requestId) {
     // Replay before quota checks: the initial debit may have exhausted the balance.
     const existing = await db.select().from(messages).where(and(eq(messages.conversationId, id),
@@ -495,6 +520,122 @@ router.post("/conversations/:id/messages", async (req, res) => {
   }
   const { freeLimit, freeRemaining: remainingFree, isUnlimited } = getQuotaSummary(owner);
 
+  // Gate before in-flight lock, balance debit, and user message insert.
+  if (!SWE_AVAILABLE) {
+    res.status(503).json({
+      error: "Астрологический движок временно недоступен. Попробуй позже.",
+    });
+    return;
+  }
+
+
+
+  // Snapshot before debit. Previous assistant messages never serve as chart facts.
+  const [recent, userProfile, contactProfile, userMemories] = await Promise.all([
+    db.select().from(messages).where(eq(messages.conversationId, id))
+      .orderBy(desc(messages.id)).limit(60).then(rows => rows.reverse()),
+    db.select().from(usersTable).where(eq(usersTable.sessionId, sessionId)).limit(1).then(r => r[0] ?? null),
+    effectiveContactId == null ? Promise.resolve(null) :
+      db.select().from(contactsTable).where(and(eq(contactsTable.id, effectiveContactId),
+        eq(contactsTable.sessionId, sessionId))).limit(1).then(r => r[0] ?? null),
+    db.select().from(memoriesTable).where(eq(memoriesTable.sessionId, sessionId))
+      .orderBy(desc(memoriesTable.updatedAt)).limit(20),
+  ]);
+  if (effectiveContactId != null && !contactProfile) {
+    res.status(400).json({ error: "Выбранный контакт не найден. Выберите профиль снова." });
+    return;
+  }
+  const history = scopedHistory(recent, subject, contactSwitched);
+  const previous = history.filter(m => m.role === "user").map(m => m.content);
+  const active = history.at(-1)?.chatContext;
+  const intro = !active && effectiveContactId == null && userProfile?.introConversationId === id;
+  const plan = forecastRequest(normalizedContent, previous, active ?? (intro && !previous.length && userProfile?.birthTime && !userProfile.birthTimeUnknown && userProfile.birthLat != null && userProfile.birthLng != null
+    ? { method: "solar", year: Number(conv.title) || undefined } : undefined));
+  if (plan.retry && !plan.isSolar && !history.length && /пересчит|пересч[её]т/i.test(normalizedContent)
+      && !/натал|транзит|синастри|прогресси|дирекци/i.test(normalizedContent)) {
+    throw new CalculationUnavailable("Уточните, какую карту и за какой период нужно пересчитать.");
+  }
+  if (plan.unavailable) throw new CalculationUnavailable("Для этого метода нет проверенного расчёта. Можно запросить натал или снимок транзитов.");
+  if (plan.lunar) throw new CalculationUnavailable("Расчёт ближайшего лунара временно недоступен.");
+  if (plan.isSolar && contactProfile && !nextExtended) {
+    throw new CalculationUnavailable("Для соляра контакта выберите расширенный режим.");
+  }
+  const selected = contactProfile ?? userProfile;
+  if (!selected?.birthDate) throw new CalculationUnavailable();
+  if (plan.isSolar && !contactProfile && birthdayConflict(normalizedContent, selected.birthDate)) {
+    throw new CalculationUnavailable("Указанный день рождения не совпадает с профилем. Проверьте дату в профиле перед расчётом соляра.");
+  }
+  let forecast: ForecastAnchor | undefined;
+  let solarPlace: SolarPlace | undefined;
+  let solarHeader = "";
+  let moved = false;
+  if (plan.isSolar) {
+    try {
+      forecast = solarPeriod(selected, card ? { ...plan, year: last.chatContext!.year, next: false } : plan);
+    } catch (error) {
+      const validation = error instanceof Error && /^Invalid solar (return$|position|aspects)/.test(error.message);
+      logger.warn({ event: validation ? "chart.validation_failed" : "chart.unavailable", method: "solar" },
+        "Solar calculation rejected");
+      throw new CalculationUnavailable();
+    }
+    const [saved] = await db.select({ ctx: messages.chatContext }).from(messages)
+      .innerJoin(conversations, eq(messages.conversationId, conversations.id))
+      .where(and(eq(conversations.sessionId, sessionId), eq(messages.role, "assistant"),
+        sql`${messages.chatContext}->>'status' = 'complete' and ${messages.chatContext}->>'subject' = ${subject}
+          and ${messages.chatContext}->>'year' = ${String(forecast.year)} and ${messages.chatContext}->'solarPlace' is not null`))
+      .orderBy(desc(messages.id)).limit(1);
+    const previousPlace = saved?.ctx?.solarPlace;
+    const birth = { label: selected.birthPlace || "Место рождения", lat: selected.birthLat!, lng: selected.birthLng! };
+    const home = contactProfile ? undefined : homePlace([{content:normalizedContent}, ...userMemories]);
+    const uncertain = /(?:пока )?не знаю|не определил/i.test(reply || normalizedContent);
+    const change = /другой город|измени.*город|сменить город|поменя.*город/i.test(normalizedContent);
+    const explicit = req.body.solarPlace ? parsePlace(req.body.solarPlace) :
+      card && /^(?:да|подтверждаю|продолжить)[.!]?$/i.test(reply) ? card.candidate :
+      /(?:городе?|мест[ое]) рождения/i.test(reply || normalizedContent) ? birth :
+      /(?:городе?|мест[ое]) проживания/i.test(reply || normalizedContent) ? home :
+      textPlace(reply || normalizedContent, !!card || /пересчита|сменить город|поменяй город/i.test(normalizedContent));
+    solarPlace = explicit ?? (card || uncertain || change ? undefined : previousPlace);
+    if (solarPlace && !req.body.solarPlace && (uncertain || card?.uncertain)) solarPlace = { ...solarPlace, provisional: true };
+    const alreadyConfirmed = previousPlace && solarPlace && previousPlace.lat === solarPlace.lat &&
+      previousPlace.lng === solarPlace.lng && saved?.ctx?.asOf === forecast.start;
+    const confirmDate = solarPlace && !alreadyConfirmed
+      ? confirmPlace(forecast, solarPlace, selected.birthDate, card) : undefined;
+    if (!solarPlace || confirmDate) {
+      const prompt = confirmDate
+        ? `Дата солнечного возвращения отличается от дня рождения. Подтверди место на ${confirmDate} — ${solarPlace!.label}. Или выбери другой город.`
+        : card && !uncertain ? "Не удалось однозначно определить город. Выбери его из подсказок или укажи другой город."
+        : cityQuestion(forecast.year, +forecast.asOf > Date.now(), userProfile?.gender, contactProfile?.name);
+      const data: SolarCard = { deliveryId: requestId ?? randomUUID(), original: normalizedContent,
+        birth, home, candidate: solarPlace, confirmDate, uncertain: uncertain || card?.uncertain };
+      const context = requestContext(undefined, subject, nextExtended, [], "solar", forecast);
+      const inserted = await db.transaction(async tx => {
+        await tx.select({ id: conversations.id }).from(conversations).where(eq(conversations.id, id)).for("update");
+        const [tail] = await tx.select().from(messages).where(eq(messages.conversationId, id))
+          .orderBy(desc(messages.id)).limit(1);
+        if (tail?.id !== last?.id || tail?.chatContext?.status === "pending") return false;
+        await tx.update(conversations).set({ contactId: effectiveContactId, contactExtendedMode: nextExtended })
+          .where(eq(conversations.id, id));
+        await tx.insert(messages).values({ conversationId: id, role: "assistant", messageType: "solar_location",
+          content: prompt, chatContext: { ...context, status: "location", solarCard: data } });
+        return true;
+      });
+      if (!inserted) { res.status(409).json({ error: "Диалог изменился. Обнови страницу." }); return; }
+      res.status(202).json({ solarCard: data, prompt });
+      return;
+    }
+    const old = active?.solarPlace ?? previousPlace;
+    moved = !!old && (old.lat !== solarPlace.lat || old.lng !== solarPlace.lng);
+    try {
+      solarHeader = applyPlace(forecast, solarPlace);
+    } catch {
+      throw new CalculationUnavailable("Для выбранного города не удалось проверить дома соляра. Уточни место расчёта.");
+    }
+  }
+  if (!plan.isSolar && active && active.method === plan.method && !plan.retry &&
+      !/сегодня|сейчас|новый разбор/i.test(normalizedContent)) {
+    const asOf = new Date(active.asOf);
+    forecast = { asOf, year: asOf.getUTCFullYear(), snapshotOnly: true };
+  }
   if (!canAffordRequest(usedBeforeCharge, balanceBefore, requestCost, owner.email, freeLimit)) {
     logger.info(
       { sessionId, usedBeforeCharge, balanceBefore, requestCost, remainingFree, freeLimit },
@@ -522,75 +663,16 @@ router.post("/conversations/:id/messages", async (req, res) => {
     return;
   }
 
-  // Gate before in-flight lock, balance debit, and user message insert.
-  if (!SWE_AVAILABLE) {
-    res.status(503).json({
-      error: "Астрологический движок временно недоступен. Попробуй позже.",
-    });
-    return;
-  }
-
   markInFlight(sessionId);
-
-  // Snapshot before debit. Previous assistant messages never serve as chart facts.
-  const [recent, userProfile, contactProfile, userMemories] = await Promise.all([
-    db.select().from(messages).where(eq(messages.conversationId, id))
-      .orderBy(desc(messages.id)).limit(60).then(rows => rows.reverse()),
-    db.select().from(usersTable).where(eq(usersTable.sessionId, sessionId)).limit(1).then(r => r[0] ?? null),
-    effectiveContactId == null ? Promise.resolve(null) :
-      db.select().from(contactsTable).where(and(eq(contactsTable.id, effectiveContactId),
-        eq(contactsTable.sessionId, sessionId))).limit(1).then(r => r[0] ?? null),
-    db.select().from(memoriesTable).where(eq(memoriesTable.sessionId, sessionId))
-      .orderBy(desc(memoriesTable.updatedAt)).limit(20),
-  ]);
-  if (effectiveContactId != null && !contactProfile) {
-    clearInFlight(sessionId);
-    res.status(400).json({ error: "Выбранный контакт не найден. Выберите профиль снова." });
-    return;
-  }
-  const history = scopedHistory(recent, subject, contactSwitched);
-  const previous = history.filter(m => m.role === "user").map(m => m.content);
-  const active = history.at(-1)?.chatContext;
-  const intro = !active && effectiveContactId == null && userProfile?.introConversationId === id;
-  const plan = forecastRequest(normalizedContent, previous, active ?? (intro && !previous.length && userProfile?.birthTime && !userProfile.birthTimeUnknown && userProfile.birthLat != null && userProfile.birthLng != null
-    ? { method: "solar", year: Number(conv.title) || undefined } : undefined));
-  if (plan.retry && !plan.isSolar && !history.length && /пересчит|пересч[её]т/i.test(normalizedContent)
-      && !/натал|транзит|синастри|прогресси|дирекци/i.test(normalizedContent)) {
-    throw new CalculationUnavailable("Уточните, какую карту и за какой период нужно пересчитать.");
-  }
-  if (plan.unavailable) throw new CalculationUnavailable("Для этого метода нет проверенного расчёта. Можно запросить натал или снимок транзитов.");
-  if (plan.lunar) throw new CalculationUnavailable("Расчёт ближайшего лунара временно недоступен.");
-  if (plan.isSolar && contactProfile && !nextExtended) {
-    throw new CalculationUnavailable("Для соляра контакта выберите расширенный режим.");
-  }
-  const selected = contactProfile ?? userProfile;
-  if (!selected?.birthDate) throw new CalculationUnavailable();
-  if (plan.isSolar && !contactProfile && birthdayConflict(normalizedContent, selected.birthDate)) {
-    throw new CalculationUnavailable("Указанный день рождения не совпадает с профилем. Проверьте дату в профиле перед расчётом соляра.");
-  }
-  let forecast: ForecastAnchor | undefined;
-  if (plan.isSolar) {
-    try {
-      forecast = solarPeriod(selected, plan);
-    } catch (error) {
-      const validation = error instanceof Error && /^Invalid solar (return$|position|aspects)/.test(error.message);
-      logger.warn({ event: validation ? "chart.validation_failed" : "chart.unavailable", method: "solar" },
-        "Solar calculation rejected");
-      throw new CalculationUnavailable();
-    }
-  }
-  if (!plan.isSolar && active && active.method === plan.method && !plan.retry &&
-      !/сегодня|сейчас|новый разбор/i.test(normalizedContent)) {
-    const asOf = new Date(active.asOf);
-    forecast = { asOf, year: asOf.getUTCFullYear(), snapshotOnly: true };
-  }
+  locked = true;
   const versionFields = (p: UserRow | ContactRow) => p && [
     p.birthDate, p.birthTime, p.birthLat, p.birthLng, p.birthPlace, "birthTimeUnknown" in p && p.birthTimeUnknown,
   ];
   const ctx = requestContext(requestId, subject, nextExtended,
     [versionFields(userProfile), versionFields(contactProfile)], plan.method, forecast);
-  if (plan.isSolar && plan.retry) ctx.solarCorrection = true;
-  const reset = contactSwitched || plan.retry || (active && (ctx.profileVersion !== active.profileVersion ||
+  if (solarPlace) ctx.solarPlace = solarPlace;
+  if (plan.isSolar && (plan.retry || moved)) ctx.solarCorrection = true;
+  const reset = contactSwitched || plan.retry || moved || (active && (ctx.profileVersion !== active.profileVersion ||
     ctx.method !== active.method || ctx.year !== active.year));
   const usedSignals = reset ? [] : parseUsedSignalsJson(conv.usedSignalsJson)
     .map(line => contextText(line, "assistant")).filter(Boolean);
@@ -631,7 +713,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
       requestCost,
     });
   } catch (chargeErr) {
-    clearInFlight(sessionId);
+    if (locked) clearInFlight(sessionId);
     if (chargeErr instanceof RequestConflict) {
       res.status(409).json({ error: "Диалог уже обновляется. Дождитесь ответа или откройте его заново." });
       return;
@@ -700,7 +782,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
     let fullResponse = "";
     const formatMoment = (date: Date) => date.toLocaleString("ru-RU", { timeZone: "UTC" });
     const unknownTimePreface = forecast?.solar
-      ? `${plan.retry ? "Соляр пересчитан" : "Соляр"} по выбранному профилю. Период UTC от ${formatMoment(forecast.asOf)} до ${formatMoment(new Date(forecast.until!))}. Дома рассчитаны для места рождения. Транзиты приведены на начало периода.\n\n`
+      ? `${ctx.solarCorrection ? "Соляр пересчитан" : "Соляр"} · ${solarHeader}Период UTC от ${formatMoment(forecast.asOf)} до ${formatMoment(new Date(forecast.until!))}. Транзиты приведены на начало периода.\n\n`
       : !contactProfile && userProfile?.birthTimeUnknown
       ? "Важно: время рождения неизвестно, поэтому дома, асцендент и точные тайминги я не называю как установленные факты.\n\n"
       : "";
@@ -713,7 +795,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
       calculationId: ctx.calculationId, method: ctx.method,
       provider: hasAnthropicProvider() ? (isOpenRouterProvider() ? "openrouter" : "anthropic") : "openai",
       model: hasAnthropicProvider() ? ANTHROPIC_CHAT_MODEL : (process.env.OPENAI_CHAT_MODEL || "gpt-4o-mini"),
-      generationMs: 0, validationMs: 0, saveMs: 0, finish: "missing",
+        firstProviderTextMs: null as number | null, generationMs: 0, validationMs: 0, saveMs: 0, finish: "missing",
     };
     let aiAttempt = 0;
     let exhaustedRetries = false;
@@ -743,6 +825,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
                   completed = event.delta.stop_reason === "end_turn" || event.delta.stop_reason === "stop_sequence";
                 }
                 if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+                  if (event.delta.text.trim()) metrics.firstProviderTextMs ??= Math.round(performance.now() - started);
                   fullResponse += event.delta.text;
                 }
               }
@@ -760,6 +843,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
                 if (chunk.choices?.[0]?.finish_reason === "stop") completed = true;
                 const delta = chunk.choices?.[0]?.delta?.content;
                 if (typeof delta === "string" && delta.length > 0) {
+                  if (delta.trim()) metrics.firstProviderTextMs ??= Math.round(performance.now() - started);
                   fullResponse += delta;
                 }
               }
@@ -848,7 +932,8 @@ router.post("/conversations/:id/messages", async (req, res) => {
       const event = err instanceof UnverifiedAnswer ? "chat.answer_rejected"
         : rawErrMessage === "Incomplete generation" || provider.signal.aborted ? "chat.incomplete"
         : exhaustedRetries ? "chat.rate_limit" : "chat.generation_failed";
-      logger.error({ ...metrics, event, retries: aiAttempt }, "Chat streaming error");
+      logger.error({ ...metrics, event, retries: aiAttempt,
+        rejectionReason: err instanceof UnverifiedAnswer ? err.reason : undefined }, "Chat streaming error");
       const streamErrCtx = {
         endpoint: `POST /conversations/${id}/messages`,
         sessionId,
@@ -870,7 +955,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
         try { res.end(); } catch { /* ignore */ }
       }
     } finally {
-      clearInFlight(sessionId);
+      if (locked) clearInFlight(sessionId);
       if (heartbeat) clearInterval(heartbeat);
     }
   } catch (sseErr) {
@@ -878,7 +963,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
     if (messageCharge) {
       await compensateMessageCharge(messageCharge, sessionId, "sse_failure");
     }
-    clearInFlight(sessionId);
+    if (locked) clearInFlight(sessionId);
     if (heartbeat) clearInterval(heartbeat);
     if (!res.headersSent) {
       res.status(500).json({
@@ -895,7 +980,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
   }
 
   } catch (handlerErr) {
-    clearInFlight(sessionId); // safety: in case inner try was never entered
+    if (locked) clearInFlight(sessionId); // safety: in case inner try was never entered
     if (handlerErr instanceof CalculationUnavailable && !messageCharge) {
       res.status(422).json({ error: handlerErr.message });
       return;

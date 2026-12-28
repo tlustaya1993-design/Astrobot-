@@ -85,13 +85,14 @@ function send(
   contactId: number | null,
   requestId?: string,
   disconnected = false,
+  options: Record<string, unknown> = {},
 ) {
   return new Promise<string>((resolve, reject) => {
     const req = {
       method: "POST",
       url: `/conversations/${id}/messages`,
       sessionId: "owner",
-      body: { content, contactId, requestId, contactExtendedMode: contactId != null },
+      body: { content, contactId, requestId, contactExtendedMode: contactId != null, ...options },
       headers: {},
     } as unknown as Request;
     let data = "";
@@ -122,9 +123,9 @@ it("switches contact to self, recomputes after edits and blocks failed calculati
     ])
     .returning();
   const [chat] = await db.insert(conversations).values({ sessionId: "owner", title: "test" }).returning();
-  expect(await send(chat.id, "Соляр 2027", partner.id)).toContain('"done":true');
+  expect(await send(chat.id, "Соляр 2027 в Лондоне", partner.id)).toContain('"done":true');
   expect(inputs[0]).toContain("2027-05-");
-  expect(await send(chat.id, "Соляр 2027", null)).toContain('"done":true');
+  expect(await send(chat.id, "Соляр 2027 в Лондоне", null)).toContain('"done":true');
   expect(inputs[1]).toContain("2027-11-16T18:04");
   expect(inputs[1]).not.toContain("совместный бюджет");
   expect(inputs[1]).not.toMatch(/CONTACT_ONLY|OLD_UNTRUSTED/);
@@ -180,7 +181,7 @@ it("replaces a legacy May reading, rejects date conflicts before debit and retai
       messages: await db.select().from(messages).where(eq(messages.conversationId, chat.id)).orderBy(messages.id),
       calls: inputs.length,
     });
-    expect(await ask("Сделай подробный анализ моего соляра на 2027 год с учётом натальной карты и ключевых транзитов. Составь помесячный прогноз.")).toContain('"done":true');
+    expect(await ask("Сделай подробный анализ моего соляра на 2027 год в Лондоне с учётом натальной карты и ключевых транзитов. Составь помесячный прогноз.")).toContain('"done":true');
     const first = (await accounting()).messages.at(-1)!;
     // Reproduce a persisted pre-fix answer without corrupting the calculation engine.
     await db.update(messages).set({
@@ -404,4 +405,62 @@ it("fences late provider output after recovery and allows a long new response", 
   const rows = await db.select().from(messages).where(eq(messages.conversationId, chat.id)).orderBy(messages.id);
   expect(rows.map(row => row.chatContext?.status)).toEqual(["failed", "complete", "complete"]);
   expect(rows[2].content).toContain(output.text);
+}, 30000);
+
+it("restores a free city card, resumes the original once and scopes the result to subject and year", async () => {
+  const profile = { birthDate:"1993-11-16", birthTime:"12:00", birthLat:51.48, birthLng:0,
+    birthPlace:"Лондон", birthTimeUnknown:false, requestsUsed:50, requestsBalance:40 };
+  await db.insert(usersTable).values({ ...profile, sessionId:"owner" })
+    .onConflictDoUpdate({target:usersTable.sessionId, set:profile});
+  await db.insert(memoriesTable).values({ sessionId:"owner", content:"Живу в Казани" });
+  const [partner] = await db.insert(contactsTable).values({
+    sessionId:"owner",name:"Тест",birthDate:profile.birthDate,birthTime:"12:00",birthLat:51.48,birthLng:0,birthPlace:"Лондон"
+  }).returning();
+  output.wait = Promise.resolve();
+  output.finish = "stop";
+  output.text = "Обсудим приоритеты.";
+  const create = async () => (await db.insert(conversations).values({sessionId:"owner",title:"location"}).returning())[0].id;
+  const id = await create();
+  const read = () => new Promise<{messages: {content:string; solarCard?: {deliveryId:string}}[]}>((resolve,reject)=>{
+    const req = {method:"GET",url:"/conversations/"+id,sessionId:"owner",headers:{}} as unknown as Request;
+    const res = {setHeader:vi.fn(),json:resolve,status:()=>res} as unknown as Response;
+    router(req,res,reject);
+  });
+  const account = async () => (await db.select().from(usersTable).where(eq(usersTable.sessionId,"owner")))[0];
+  const ledger = async () => (await db.select().from(requestLedgerTable)).length;
+  const start = await ledger(), count = inputs.length;
+  const original = "Соляр 2030. Разбери карьеру.";
+  const first = JSON.parse(await send(id,original,null,"city_request_2030_self"));
+  expect(first.solarCard).toMatchObject({original, birth:{label:"Лондон"},home:{label:"Казань"}});
+  expect((await read()).messages.at(-1)?.solarCard).toEqual(first.solarCard);
+  expect(await ledger()).toBe(start);
+  expect(inputs).toHaveLength(count);
+  const answer = await send(id,"В Москве",null);
+  expect(answer).toContain("Москва · 16.11.2030, 14:34");
+  expect(inputs.at(-1)).toContain(original);
+  expect((await read()).messages.map(m=>m.content)).toHaveLength(2);
+  expect((await read()).messages[0].content).toBe(original);
+  expect(await send(id,original,null,undefined,false,{solarReply:first.solarCard.deliveryId})).toContain("error");
+  expect(await ledger()).toBe(start+1);
+  expect(await account()).toMatchObject({...profile,requestsBalance:39,requestsUsed:51});
+  expect(await send(await create(),"Соляр 2030",null)).toContain("Москва ·");
+  expect(await send(id,"Пересчитай соляр 2030 в Париже",null)).toContain("Париж ·");
+  expect(inputs.at(-1)).toContain("Europe/Paris");
+  expect(await send(id,"Соляр 2031",null)).toContain("solarCard");
+  const unknown = JSON.parse(await send(id,"Пока не знаю",null));
+  expect(unknown.solarCard.uncertain).toBe(true);
+  const conditional = await send(id,"Соляр 2031",null,undefined,false,{
+    solarReply:unknown.solarCard.deliveryId,solarPlace:{...unknown.solarCard.birth, provisional:true}
+  });
+  expect(conditional).toContain("Предварительный расчёт");
+  const contact = JSON.parse(await send(id,"Соляр 2030",partner.id));
+  expect(contact.prompt).toContain("Тест");
+  expect(contact.solarCard.home).toBeUndefined();
+  const date = JSON.parse(await send(id,"Соляр 2027 в Токио",partner.id));
+  expect(date.solarCard.confirmDate).toContain("17.11.2027");
+  const before = await ledger();
+  expect(await send(id,"Да",partner.id)).toContain("Токио · 17.11.2027");
+  expect(await ledger()).toBe(before+1);
+  expect(await send(id,"Натальная карта",null)).toContain('"done":true');
+  expect(await send(id,"Транзиты сегодня",null)).toContain('"done":true');
 }, 30000);

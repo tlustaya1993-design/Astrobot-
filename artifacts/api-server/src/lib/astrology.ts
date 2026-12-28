@@ -765,6 +765,19 @@ export function calcSolarReturn(
   return { year: returnYear, date, chart };
 }
 
+// Keep the natal timezone and instant fixed. Only the observer moves.
+export function relocateSolarReturn(date: string, target: number, lat: number, lng: number) {
+  const chart = chartAtJD(Date.parse(date) / 86400000 + 2440587.5, true, lat, lng);
+  validateSolarChart(chart, target);
+  // Placidus cusps 1 and 10 come from the same Swiss Ephemeris call as the other houses.
+  const asc = chart.houses![0], mc = chart.houses![9];
+  chart.ascendant = longitudeToSign(asc);
+  chart.ascendantDegree = longitudeToDeg(asc);
+  chart.midheaven = longitudeToSign(mc);
+  chart.midheavenDegree = longitudeToDeg(mc);
+  return chart;
+}
+
 export function validateSolarChart(chart: NatalChart, target: number): void {
   const validation = validateNatalChart(chart, {}, "solar");
   const sun = chart.planets.find(p => p.planet === "Солнце");
@@ -1276,6 +1289,12 @@ export function formatSolarReturnForPrompt(sr: SolarReturn): string {
   lines.push(`Солярный МС: ${sr.chart.midheaven ?? "не рассчитан"}`);
   lines.push(`\nПланеты в солярной карте:`);
   for (const p of sr.chart.planets.slice(0, 10)) lines.push(`  ${fmtP(p)}`);
+  lines.push("Аспекты соляра (орб в градусах, без дат транзитов):");
+  const shown = new Set(sr.chart.planets.slice(0, 10).map(p => p.planet));
+  for (const a of sr.chart.aspects) {
+    if (shown.has(a.planet1) && shown.has(a.planet2))
+      lines.push(`${a.planet1} — ${a.aspect} — ${a.planet2} (${a.orb}°)`);
+  }
   if (sr.chart.aspectPatterns.length > 0) {
     lines.push(`\nФигуры в солярной карте:`);
     for (const pat of sr.chart.aspectPatterns) {

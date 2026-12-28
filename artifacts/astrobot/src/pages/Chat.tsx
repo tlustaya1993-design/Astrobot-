@@ -1,4 +1,5 @@
 import { awaitingDelivery, settleRestoredRequest, type Delivery } from "@/lib/chat-request";
+import { SolarCityCard, type CityPrompt, type SolarPlace } from "@/components/SolarCityCard";
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { useRoute, useLocation } from 'wouter';
 import { Send, Sparkles, ChevronLeft, Copy, RotateCcw, MessageSquare, User, BookOpen } from 'lucide-react';
@@ -986,8 +987,12 @@ export default function Chat() {
   const quotaProfile = me as (typeof me & MeQuota) | undefined;
   const availableRequests = getAvailableRequests(quotaProfile);
   const nextRequestCost = getRequestCost(inputValue, selectedContactId, contactExtendedMode);
+  const pendingCity = conversation?.messages.at(-1) as (Delivery & { solarCard?: CityPrompt }) | undefined;
+  const cityCard = pendingCity?.subject === (selectedContactId == null ? "subject:self" : "subject:contact:" + selectedContactId)
+    ? pendingCity.solarCard : undefined;
+  const cityPreflight = !!cityCard || /соляр(?!н\S*\s+дуг)|солнечн\S*\s+возвращени|solar return/i.test(inputValue);
   const cannotAffordNext =
-    Boolean(inputValue.trim())
+    !cityPreflight && Boolean(inputValue.trim())
     && availableRequests != null
     && Number.isFinite(availableRequests)
     && nextRequestCost > availableRequests;
@@ -1043,9 +1048,17 @@ export default function Chat() {
     }
   };
 
+  const chooseCity = async (place: SolarPlace) => {
+    if (!cityCard || isStreaming || sending.current) return;
+    sending.current = true;
+    try {
+      await sendMessage(cityCard.original, selectedContactId, contactExtendedMode, conversationId,
+        { deliveryId: cityCard.deliveryId, place });
+    } finally { sending.current = false; }
+  };
   const submitQuestion = async () => {
     if (!inputValue.trim() || isStreaming || inputTooLong) return;
-    if (!canAffordText(inputValue)) {
+    if (!cityPreflight && !canAffordText(inputValue)) {
       toast({
         title: 'Не хватает запросов',
         description: 'Сократите вопрос или пополните пакет.',
@@ -1093,7 +1106,9 @@ export default function Chat() {
     // При новом сообщении включаем автоследование заново.
     autoScrollEnabledRef.current = true;
     try {
-      const newConvId = await sendMessage(text, selectedContactId, contactExtendedMode, conversationId);
+      const resume = cityCard && !/соляр|натал|транзит|синастри|прогноз/i.test(text) ? cityCard : undefined;
+      const newConvId = await sendMessage(resume?.original ?? text, selectedContactId, contactExtendedMode, conversationId,
+        resume ? { deliveryId: resume.deliveryId, answer: text } : undefined);
       if (newConvId && review) {
         try { localStorage.setItem(review, String(newConvId)); } catch { /* chat history is still available */ }
       }
@@ -1744,6 +1759,10 @@ export default function Chat() {
 
             {serverPending && !streamingLocally && <p role="status" className="text-center text-sm">Ответ готовится. Он появится здесь автоматически.</p>}
             {displayMessages.map((msg, idx) => {
+              if ((msg as { solarCard?: CityPrompt }).solarCard) {
+                return cityCard && !isStreaming ? <SolarCityCard key={msg.id} card={cityCard}
+                  question={msg.content} busy={isStreaming} onSelect={chooseCity}/> : null;
+              }
               const delivery = msg as Delivery;
               const isErrMsg = msg.role === 'assistant' && !!msg.content?.trim() && isErrorMessage(msg.content);
               const precedingUserMsg = isErrMsg

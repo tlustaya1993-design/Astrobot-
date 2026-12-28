@@ -13,7 +13,7 @@ export type Evidence = {
   period?: ForecastAnchor;
 };
 export class UnverifiedAnswer extends Error {
-  constructor() {
+  constructor(readonly reason = "unverified") {
     super("Unverified chart claim");
   }
 }
@@ -81,15 +81,15 @@ function checkPeriod(line: string, period?: ForecastAnchor) {
       +iso.slice(8, 10) !== +match[2] ||
       (match[5] && +match[5] !== +iso.slice(0, 4))
     )
-      throw new UnverifiedAnswer();
+      throw new UnverifiedAnswer("period_date");
   }
   for (const [iso] of line.matchAll(/\d{4}-\d\d-\d\d/g)) {
     if (![period?.start?.slice(0, 10), period?.until?.slice(0, 10)].includes(iso))
-      throw new UnverifiedAnswer();
+      throw new UnverifiedAnswer("period_iso");
   }
   const years = line.match(/соляр[а-яё]*\s+(?:на\s+)?(\d{4})(?:\s*[–—-]\s*(\d{4}))?/i);
   if (years && (+years[1] !== period?.year || (years[2] && +years[2] !== +years[1] + 1)))
-    throw new UnverifiedAnswer();
+    throw new UnverifiedAnswer("period_year");
 }
 
 // Conservative Russian surface-form checks, not a proof of arbitrary natural language.
@@ -100,19 +100,19 @@ export function checkAnswer(text: string, facts: Evidence) {
       clean,
     )
   )
-    throw new UnverifiedAnswer();
+    throw new UnverifiedAnswer("unsupported_recalculation");
   for (const line of clean.split(/\n|(?<=[.!?])\s+/)) {
-    if (birthdayConflict(line, facts.birthDate)) throw new UnverifiedAnswer();
+    if (birthdayConflict(line, facts.birthDate)) throw new UnverifiedAnswer("birthday");
     checkPeriod(line, facts.period);
     if (/лунар|лунное возвращение/i.test(line) && /\d|знак|дом[аеу]? |асцендент/i.test(line))
-      throw new UnverifiedAnswer();
+      throw new UnverifiedAnswer("lunar");
     if (
       /транзит|аспект|оппозиц|трин|секстил|квадрат|соединени|ретроград|ингресси/i.test(line) &&
       /\d{1,2}[./]\d{1,2}|\d{4}-\d\d-|\d{1,2}\s+(?:янв|фев|мар|апр|мая|июн|июл|авг|сен|окт|ноя|дек)/i.test(
         line,
       )
     )
-      throw new UnverifiedAnswer();
+      throw new UnverifiedAnswer("transit_date");
     const matches = [...line.matchAll(planet)];
     for (const [i, match] of matches.entries()) {
       const prefix = line.slice(0, match.index);
@@ -122,8 +122,8 @@ export function checkAnswer(text: string, facts: Evidence) {
       if (!found && !house) continue;
       const label = prefix.slice(-35) + " " + tail.slice(0, 22);
       const ownerClaim = /ваш[аеуи]? |тво[яиёе] |у (?:вас|тебя)/i.test(prefix.slice(-22));
-      if (facts.contact && ownerClaim && /соляр|транзит|прогресси/i.test(label)) throw new UnverifiedAnswer();
-      if (!facts.contact && /у (?:него|неё|партнёра|мужа|ребёнка)/i.test(label)) throw new UnverifiedAnswer();
+      if (facts.contact && ownerClaim && /соляр|транзит|прогресси/i.test(label)) throw new UnverifiedAnswer("subject");
+      if (!facts.contact && /у (?:него|неё|партнёра|мужа|ребёнка)/i.test(label)) throw new UnverifiedAnswer("subject");
       const positions =
         facts.contact && ownerClaim
           ? facts.owner?.planets
@@ -143,7 +143,7 @@ export function checkAnswer(text: string, facts: Evidence) {
         (expected && !new RegExp(`^(${expected})`, "i").test(p.sign)) ||
         (house && p.house !== +house[1])
       )
-        throw new UnverifiedAnswer();
+        throw new UnverifiedAnswer("planet_position");
     }
   }
 }
