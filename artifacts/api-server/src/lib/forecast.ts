@@ -40,6 +40,46 @@ const solar = /соляр(?!н\S*\s+дуг)|солнечн\S*\s+возвраще
 const correction =
   /ошиб|неверн|неправил|не так|пересчит|пересчёт|пересчет|исправ|перепут|не та дата рождения|не мой|не моя/i;
 const yearPattern = /(?<!\d)\d{4}(?!\d)/g;
+const periodPattern = /(?<!\d)(\d{2}|\d{4})\s*[-–—/]\s*(\d{2}|\d{4})(?!\d)/g;
+
+function expandYear(token: string, relativeTo?: number) {
+  if (token.length === 4) return Number(token);
+  const short = Number(token);
+  if (relativeTo != null) {
+    const year = Math.floor(relativeTo / 100) * 100 + short;
+    return year < relativeTo ? year + 100 : year;
+  }
+  return short >= 20 && short <= 40 ? 2000 + short : NaN;
+}
+
+function periodYears(text: string) {
+  const years: number[] = [];
+  for (const match of text.matchAll(periodPattern)) {
+    const start = expandYear(match[1]);
+    const end = expandYear(match[2], start);
+    if (end === start + 1 && start >= 1000 && start <= 9997) years.push(start, end);
+  }
+  return years;
+}
+
+export function solarYearClaim(text: string) {
+  if (birthdayClaim(text)) return;
+  const match =
+    text.match(/(?:мой\s+)?(?:(?<![а-яё])др(?![а-яё])|день\s+рождения).{0,48}?(20\d{2})/i) ??
+    text.match(/(20\d{2}).{0,24}?(?:мой\s+)?(?:(?<![а-яё])др(?![а-яё])|день\s+рождения)/i) ??
+    text.match(/(?:имею в виду|я про|речь про|нужен)\s+(?:соляр\s+)?(20\d{2})/i);
+  return match ? Number(match[1]) : undefined;
+}
+
+export function leavesSolarPlace(text: string) {
+  return (
+    /соляр|натал|транзит|синастри|прогноз/i.test(text) ||
+    /текущ|нынешн|следующ/i.test(text) ||
+    /(?<![а-яё])др(?![а-яё])|день\s+рождения/i.test(text) ||
+    periodYears(text).length > 0 ||
+    solarYearClaim(text) != null
+  );
+}
 
 export function forecastRequest(
   text: string,
@@ -61,18 +101,13 @@ export function forecastRequest(
               : /натал/i.test(q)
                 ? "natal"
                 : undefined;
-  const yearsIn = (q: string) => [
-    ...new Set(
-      (
-        q
-          .replace(
-            /\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{1,2}\s+(?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)\s+\d{4}|\d+\s*(?:рубл\S*|₽)/gi,
-            "",
-          )
-          .match(yearPattern) ?? []
-      ).map(Number),
-    ),
-  ];
+  const yearsIn = (q: string) => {
+    const cleaned = q.replace(
+      /\d{4}-\d{2}-\d{2}|\d{1,2}[./-]\d{1,2}[./-]\d{4}|\d{1,2}\s+(?:января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря)\s+\d{4}|\d+\s*(?:рубл\S*|₽)/gi,
+      "",
+    );
+    return [...new Set([...(cleaned.match(yearPattern) ?? []).map(Number), ...periodYears(cleaned)])];
+  };
   const prior = [...previous].reverse().find((q) => explicit(q));
   const asked = explicit(text);
   const method = asked ?? active?.method ?? (prior && explicit(prior)) ?? "natal";
@@ -113,10 +148,14 @@ export function forecastRequest(
     throw new CalculationUnavailable("Уточните один год начала соляра.");
   const inherited =
     active?.method === "solar" ? active.year : prior && solar.test(prior) ? yearsIn(prior)[0] : undefined;
-  if (isSolar && asked && !next && !current && !years.length && !inherited) {
+  const claimed = solarYearClaim(text);
+  if (isSolar && asked && !next && !current && !years.length && claimed == null && !inherited) {
     throw new CalculationUnavailable("Уточните, нужен текущий соляр, следующий или соляр на конкретный год?");
   }
-  const year = isSolar && !next && !current ? ((specifyYear ? years[0] : undefined) ?? inherited) : undefined;
+  const periodStart = years.length === 2 && years[1] === years[0] + 1 ? years[0] : undefined;
+  const year = isSolar && !next && !current
+    ? ((specifyYear ? years[0] : undefined) ?? periodStart ?? claimed ?? inherited)
+    : undefined;
   const optional = /без (?:лунар|точн)|не (?:нужен|надо|нужны)/i.test(text);
   const lunar = !optional && /лунар|лунн\S*\s+возвращени/i.test(text);
   const unavailable =

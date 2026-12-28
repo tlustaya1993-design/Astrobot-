@@ -104,6 +104,12 @@ describe("chat preflight", () => {
       2028,
     );
     expect(forecastRequest("подробный соляр на 2027 год с транзитами").year).toBe(2027);
+    expect(forecastRequest("соляр 26-27").year).toBe(2026);
+    expect(forecastRequest("соляр 2026-27").year).toBe(2026);
+    expect(forecastRequest("соляр 2026/2027").year).toBe(2026);
+    expect(solarPeriod(profile, forecastRequest("текущий соляр"), new Date("2026-12-28T12:00:00Z")).year).toBe(2026);
+    expect(forecastRequest("мой др в 2026", [], { method: "solar", year: 2027 }).year).toBe(2026);
+    expect(forecastRequest("я про 26-27", [], { method: "solar", year: 2027 }).year).toBe(2026);
     for (const q of ["прогноз с января по декабрь 2027", "на ближайшие 12 месяцев", "соляр 2026–2029"]) {
       expect(() => forecastRequest(q)).toThrow(CalculationUnavailable);
     }

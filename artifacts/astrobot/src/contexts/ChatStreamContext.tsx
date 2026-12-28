@@ -222,7 +222,7 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
 
         if (res.status === 202) {
           delivery.finish();
-          setLocalMessages(prev => prev.filter(m => m.id !== streamingAssistantId && m.id !== tempUserMsg.id));
+          setLocalMessages(prev => prev.filter(m => m.id !== streamingAssistantId));
           await queryClient.invalidateQueries({ queryKey: getGetOpenaiConversationQueryKey(targetId) });
           queryClient.invalidateQueries({ queryKey: getListOpenaiConversationsQueryKey() });
           return targetId;

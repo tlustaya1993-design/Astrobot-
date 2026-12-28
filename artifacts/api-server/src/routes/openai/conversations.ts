@@ -28,7 +28,7 @@ import {
   type ChartValidationResult,
 } from "../../lib/astrology.js";
 import {
-  CalculationUnavailable, forecastRequest, verifyFreshReturn, requireLayers, selectSubject, solarPeriod, subjectKey,
+  CalculationUnavailable, forecastRequest, leavesSolarPlace, verifyFreshReturn, requireLayers, selectSubject, solarPeriod, subjectKey,
   type ForecastAnchor,
 } from "../../lib/forecast.js";
 export type { ForecastAnchor } from "../../lib/forecast.js";
@@ -254,7 +254,7 @@ router.get("/conversations/:id", async (req, res) => {
     .select()
     .from(messages)
     .where(eq(messages.conversationId, id))
-    .orderBy(messages.createdAt);
+    .orderBy(messages.id);
   res.setHeader("Cache-Control", "private, no-store");
   res.json({ ...conv, messages: visibleMessages(msgs) });
 });
@@ -364,7 +364,7 @@ router.get("/conversations/:id/messages", async (req, res) => {
     .select()
     .from(messages)
     .where(eq(messages.conversationId, id))
-    .orderBy(messages.createdAt);
+    .orderBy(messages.id);
   res.json(visibleMessages(msgs));
 });
 
@@ -447,7 +447,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
     res.status(409).json({ error: "Выбор города уже обработан. Обнови диалог." });
     return;
   }
-  const card = waiting && (req.body.solarReply || !/соляр|натал|транзит|синастри|прогноз/i.test(normalizedContent))
+  const card = waiting && (req.body.solarReply || !leavesSolarPlace(normalizedContent))
     ? waiting : undefined;
   const reply = card ? (typeof req.body.solarAnswer === "string" ? req.body.solarAnswer.slice(0, 300) :
     req.body.solarPlace ? "" : normalizedContent) : "";
@@ -615,6 +615,14 @@ router.post("/conversations/:id/messages", async (req, res) => {
         if (tail?.id !== last?.id || tail?.chatContext?.status === "pending") return false;
         await tx.update(conversations).set({ contactId: effectiveContactId, contactExtendedMode: nextExtended })
           .where(eq(conversations.id, id));
+        const prior = tail?.chatContext?.status === "location"
+          ? (await tx.select().from(messages).where(eq(messages.conversationId, id))
+            .orderBy(desc(messages.id)).limit(2))[1]
+          : undefined;
+        if (!(prior?.role === "user" && prior.content === normalizedContent && !prior.chatContext?.requestId)) {
+          await tx.insert(messages).values({ conversationId: id, role: "user", content: normalizedContent,
+            messageType: subject });
+        }
         await tx.insert(messages).values({ conversationId: id, role: "assistant", messageType: "solar_location",
           content: prompt, chatContext: { ...context, status: "location", solarCard: data } });
         return true;

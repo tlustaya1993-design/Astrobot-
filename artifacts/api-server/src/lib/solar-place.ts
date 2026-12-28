@@ -48,7 +48,17 @@ export function cityQuestion(year: number, future: boolean, gender?: string | nu
     : !future && gender !== "female" && gender !== "male"
       ? "В каком городе прошёл твой день рождения"
       : "В каком городе ты " + when + " свой день рождения";
-  return question + " в " + year + " году? Это важно для точности расчёта соляра.";
+  return (
+    "Соляр с дня рождения " +
+    year +
+    " до дня рождения " +
+    (year + 1) +
+    ". " +
+    question +
+    " в " +
+    year +
+    " году? Это важно для точности расчёта соляра."
+  );
 }
 
 export function localReturn(anchor: ForecastAnchor, place: SolarPlace) {

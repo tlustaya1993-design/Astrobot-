@@ -91,16 +91,29 @@ export async function commitMessageSend(
       throw new InsufficientBalanceError();
     }
 
-    const [inserted] = await tx
-      .insert(messages)
-      .values({
-        conversationId: params.conversationId,
-        role: "user",
-        content: params.content,
-        chatContext: params.context,
-        messageType: params.subjectKey ?? "chat",
-      })
-      .returning({ id: messages.id });
+    const recent = params.context
+      ? await tx.select().from(messages).where(eq(messages.conversationId, params.conversationId))
+        .orderBy(sql`${messages.id} desc`).limit(2)
+      : [];
+    const unpaid = recent[0]?.chatContext?.status === "location" && recent[1]?.role === "user" &&
+      recent[1].content === params.content && !recent[1].chatContext?.requestId
+      ? recent[1]
+      : undefined;
+    const [inserted] = unpaid
+      ? await tx.update(messages).set({
+          chatContext: params.context,
+          messageType: params.subjectKey ?? unpaid.messageType,
+        }).where(eq(messages.id, unpaid.id)).returning({ id: messages.id })
+      : await tx
+        .insert(messages)
+        .values({
+          conversationId: params.conversationId,
+          role: "user",
+          content: params.content,
+          chatContext: params.context,
+          messageType: params.subjectKey ?? "chat",
+        })
+        .returning({ id: messages.id });
 
     const messageId = inserted.id;
     const unlimited = isUnlimitedEmail(owner.email);
