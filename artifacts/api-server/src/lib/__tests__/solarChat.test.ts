@@ -16,6 +16,7 @@ import {
   usersTable,
 } from "@workspace/db";
 import router from "../../routes/openai/conversations.js";
+import * as astrology from "../astrology.js";
 
 import { eq } from "drizzle-orm";
 import { reconcilePending, compensateMessageCharge } from "../billing-ledger.js";
@@ -24,6 +25,7 @@ const output = vi.hoisted(() => ({
   text: "1. Важно сохранить резерв.\n2. Обсудите совместный бюджет.",
   finish: "stop",
   wait: Promise.resolve(),
+  fromSolarPrompt: false,
 }));
 const inputs = vi.hoisted(() => [] as string[]);
 vi.mock("@workspace/db", async (importOriginal) => {
@@ -53,7 +55,15 @@ vi.mock("../metered-model.js", () => ({
   meteredOpenAIStream: async function* (request: unknown) {
     inputs.push(JSON.stringify(request));
     await output.wait;
-    yield { choices: [{ delta: { content: output.text } }] };
+    let content = output.text;
+    if (output.fromSolarPrompt) {
+      const system = (request as { messages: { content: string }[] }).messages[0].content;
+      const solar = system.split("=== СОЛЯРНАЯ КАРТА 2027 (")[1];
+      const house = solar?.match(/Меркурий:[^\n]*?\((\d+) дом\)/)?.[1];
+      if (!house) throw new Error("Missing solar Mercury");
+      content = `Меркурий в ${house}-м доме соляра. Обсудим рабочий график.`;
+    }
+    yield { choices: [{ delta: { content } }] };
     if (output.finish === "disconnect") throw new Error("provider interrupted");
     yield { choices: [{ finish_reason: output.finish }] };
   },
@@ -126,7 +136,7 @@ it("switches contact to self, recomputes after edits and blocks failed calculati
   expect(await send(chat.id, "Ошибка, пересчитай", null)).toContain("16.11.2027, 06:04");
   expect(inputs[2]).toContain("2027-11-16T06:04");
   expect(inputs[2]).not.toMatch(/2027-11-16T18:04:|OLD_UNTRUSTED/);
-  expect(inputs[2]).toContain("совместный бюджет");
+  expect(inputs[2]).not.toContain("совместный бюджет");
   await db.insert(memoriesTable).values([
     { sessionId: "owner", content: "Мне 33 года" },
     { sessionId: "owner", content: "OLD_UNTRUSTED Солнце в Тельце" },
@@ -151,6 +161,70 @@ it("switches contact to self, recomputes after edits and blocks failed calculati
   expect(await send(chat.id, "Соляр 2027", other.id)).toContain("error");
   expect(inputs).toHaveLength(4);
   expect(await db.select().from(messages)).toEqual(before);
+}, 30000);
+
+it("replaces a legacy May reading, rejects date conflicts before debit and retains normal follow-ups", async () => {
+  const [chat] = await db.insert(conversations).values({ sessionId: "owner", title: "regression" }).returning();
+  const profile = { birthDate: "1993-11-16", birthTime: "00:00", birthLat: 51.48, birthLng: 0,
+    birthTimeUnknown: false, requestsUsed: 50, requestsBalance: 30 };
+  await db.insert(usersTable).values({ ...profile, sessionId: "owner" })
+    .onConflictDoUpdate({ target: usersTable.sessionId, set: profile });
+  await db.insert(memoriesTable).values({ sessionId: "owner", content: "Люблю велопрогулки" });
+  const compute = vi.spyOn(astrology, "calcSolarReturn");
+  const oldText = output.text;
+  try {
+    const ask = (text: string) => send(chat.id, text, null);
+    const accounting = async () => ({
+      users: await db.select({ used: usersTable.requestsUsed, balance: usersTable.requestsBalance }).from(usersTable),
+      ledger: await db.select().from(requestLedgerTable).orderBy(requestLedgerTable.id),
+      messages: await db.select().from(messages).where(eq(messages.conversationId, chat.id)).orderBy(messages.id),
+      calls: inputs.length,
+    });
+    expect(await ask("Сделай подробный анализ моего соляра на 2027 год с учётом натальной карты и ключевых транзитов. Составь помесячный прогноз.")).toContain('"done":true');
+    const first = (await accounting()).messages.at(-1)!;
+    // Reproduce a persisted pre-fix answer without corrupting the calculation engine.
+    await db.update(messages).set({
+      content: "14 мая — день рождения. Меркурий в Близнецах. Венера в Овне. STALE_MAY_STORY.",
+      chatContext: { ...first.chatContext!, asOf: "2027-05-14T12:00:00Z", until: "2028-05-14T12:00:00Z" },
+    }).where(eq(messages.id, first.id));
+    const before = await accounting();
+    expect(await ask("У меня ДР 14 мая")).toContain("не совпадает");
+    expect(await ask("Прогноз на календарный 2027 год")).toContain("календаря");
+    expect(await accounting()).toEqual(before);
+    compute.mockClear();
+    output.text = "Меркурий в Близнецах. Венера в Овне.";
+    const rejected = await ask("У меня ДР 16го");
+    expect(rejected).toContain('"error"');
+    expect(rejected).not.toContain(output.text);
+    expect((await accounting()).users).toEqual(before.users);
+    compute.mockClear();
+    output.fromSolarPrompt = true;
+    const corrected = await ask("У меня ДР 16го");
+    expect(compute).toHaveBeenCalledWith("1993-11-16", "00:00", 51.48, 0, 2027);
+    const fresh = compute.mock.results[0].value as astrology.SolarReturn;
+    expect(fresh.date).toMatch(/^2027-11-16T06:04/);
+    const request = inputs.at(-1)!;
+    expect(request).toContain(JSON.stringify(astrology.formatSolarReturnForPrompt(fresh)).slice(1, -1));
+    expect(request).not.toMatch(/STALE_MAY_STORY|14 мая|2027-05-14|велопрогулки/);
+    const mercury = fresh.chart.planets.find(p => p.planet === "Меркурий")!;
+    const verified = `Меркурий в ${mercury.house}-м доме соляра.`;
+    expect(corrected).toContain(verified);
+    expect(corrected).toContain("16.11.2027, 06:04");
+    const latest = (await accounting()).messages.at(-1)!;
+    expect(latest.chatContext?.asOf).toBe(fresh.date);
+    expect(latest.chatContext?.calculationId).not.toBe(first.chatContext?.calculationId);
+    expect(latest.content).toContain(verified);
+    output.fromSolarPrompt = false;
+    output.text = oldText;
+    expect(await ask("А как это связано с карьерой?")).toContain('"done":true');
+    expect(inputs.at(-1)).toContain("рабочий график");
+    expect(inputs.at(-1)).toContain("велопрогулки");
+    expect(inputs.at(-1)).not.toContain("STALE_MAY_STORY");
+  } finally {
+    compute.mockRestore();
+    output.fromSolarPrompt = false;
+    output.text = oldText;
+  }
 }, 30000);
 
 it("refunds once on invalid content, interruptions, output limits, empty and unsaved responses", async () => {

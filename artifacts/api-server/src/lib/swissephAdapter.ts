@@ -58,7 +58,10 @@ try {
   _swe = _require("swisseph-v2");
   const ephePath = findEphePath(_require);
   if (!ephePath) throw new Error("bundled ephe/ files not found");
-  _swe.swe_set_ephe_path(ephePath);
+  // The Windows native library opens narrow paths. Avoid a non-ASCII home directory.
+  const relative = path.relative(process.cwd(), ephePath);
+  _swe.swe_set_ephe_path(process.platform === "win32" && /[^\x00-\x7f]/.test(ephePath)
+    && relative && !/[^\x00-\x7f]/.test(relative) ? relative : ephePath);
   SWE_AVAILABLE = true;
   console.info("[SwissEph] ✅  loaded successfully — sub-arcsecond precision active");
 } catch (err) {

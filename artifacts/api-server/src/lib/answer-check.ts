@@ -1,7 +1,9 @@
+import { birthdayConflict } from "./birthday.js";
 import type { NatalChart, PlanetPosition } from "./astrology.js";
 import type { ForecastAnchor } from "./forecast.js";
 
 export type Evidence = {
+  birthDate?: string;
   solar?: NatalChart;
   natal?: NatalChart;
   owner?: NatalChart;
@@ -100,6 +102,7 @@ export function checkAnswer(text: string, facts: Evidence) {
   )
     throw new UnverifiedAnswer();
   for (const line of clean.split(/\n|(?<=[.!?])\s+/)) {
+    if (birthdayConflict(line, facts.birthDate)) throw new UnverifiedAnswer();
     checkPeriod(line, facts.period);
     if (/лунар|лунное возвращение/i.test(line) && /\d|знак|дом[аеу]? |асцендент/i.test(line))
       throw new UnverifiedAnswer();

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { calcNatalChart, calcSolarReturn, validateSolarChart } from "../astrology.js";
+import { sweBody, sweHouses } from "../swissephAdapter.js";
 import {
   CalculationUnavailable,
   forecastRequest,
@@ -15,6 +16,37 @@ const birth = ["1993-11-16", "12:00", 51.48, 0] as const;
 const profile = { birthDate: birth[0], birthTime: birth[1], birthLat: birth[2], birthLng: birth[3] };
 
 describe("solar return with the real Swiss Ephemeris", () => {
+  it("matches the ephemeris at the returned second, Placidus sectors and aspect geometry", () => {
+    const { chart, date } = calcSolarReturn(...birth, 2027);
+    const jd = Date.parse(date) / 86400000 + 2440587.5;
+    const { cusps, ascendant, mc } = sweHouses(jd, birth[2], birth[3]);
+    expect(cusps).toHaveLength(12);
+    expect(chart.houses).toEqual(cusps);
+    expect(cusps[0]).toBeCloseTo(ascendant, 6);
+    expect(cusps[9]).toBeCloseTo(mc, 6);
+    const bodies = ["sun", "moon", "Mercury", "Venus", "Mars", "Jupiter", "Saturn",
+      "Uranus", "Neptune", "Pluto", "Chiron", "northNode", "northNode", "lilith"];
+    expect(chart.planets).toHaveLength(bodies.length);
+    const distances = new Map<string, number>();
+    chart.planets.forEach((p, i) => {
+      const offset = p.planet === "Южный Узел" ? 180 : 0;
+      const longitude = (sweBody(jd, bodies[i]).longitude + offset) % 360;
+      expect(p.longitude).toBeCloseTo(longitude, 6);
+      distances.set(p.planet, longitude);
+      const h = p.house! - 1;
+      const start = cusps[h], end = cusps[(h + 1) % 12];
+      expect(start < end ? longitude >= start && longitude < end : longitude >= start || longitude < end).toBe(true);
+    });
+    const angles = { соединение: 0, оппозиция: 180, трин: 120, квадрат: 90, секстиль: 60,
+      квинконс: 150, полуквадрат: 45, сесквиквадрат: 135 };
+    expect(chart.aspects.length).toBeGreaterThan(0);
+    for (const a of chart.aspects) {
+      const delta = Math.abs(distances.get(a.planet1)! - distances.get(a.planet2)!);
+      const orb = Math.abs(Math.min(delta, 360 - delta) - angles[a.aspect]);
+      expect(Math.abs(a.orb - orb)).toBeLessThanOrEqual(0.050001);
+    }
+  });
+
   // Independent Skyfield DE421, apparent geocentric Sun, true ecliptic of date.
   it.each([
     ["00:00", 2027, "2027-11-16T06:04:20Z"],

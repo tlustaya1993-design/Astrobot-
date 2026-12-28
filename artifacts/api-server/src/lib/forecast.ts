@@ -1,3 +1,4 @@
+import { birthdayClaim } from "./birthday.js";
 import { contextText } from "./chat-context.js";
 import { calcSolarReturn, formatSolarReturnForPrompt, type NatalChart } from "./astrology.js";
 
@@ -45,7 +46,7 @@ export function forecastRequest(
   previous: string[] = [],
   active?: { method: string; year?: number },
 ) {
-  const retry = correction.test(text);
+  const retry = correction.test(text) || !!birthdayClaim(text);
   const explicit = (q: string) =>
     solar.test(q) || /на следующ\S* день рождения/i.test(q)
       ? "solar"

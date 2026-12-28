@@ -1,3 +1,4 @@
+import { birthdayConflict } from "../../lib/birthday.js";
 import { checkAnswer, UnverifiedAnswer, type Evidence } from "../../lib/answer-check.js";
 import { scopedHistory, dialogue, contextText, personalMemory, requestContext } from "../../lib/chat-context.js";
 import { Router, type IRouter } from "express";
@@ -564,6 +565,9 @@ router.post("/conversations/:id/messages", async (req, res) => {
   }
   const selected = contactProfile ?? userProfile;
   if (!selected?.birthDate) throw new CalculationUnavailable();
+  if (plan.isSolar && !contactProfile && birthdayConflict(normalizedContent, selected.birthDate)) {
+    throw new CalculationUnavailable("Указанный день рождения не совпадает с профилем. Проверьте дату в профиле перед расчётом соляра.");
+  }
   let forecast: ForecastAnchor | undefined;
   if (plan.isSolar) {
     try {
@@ -585,13 +589,14 @@ router.post("/conversations/:id/messages", async (req, res) => {
   ];
   const ctx = requestContext(requestId, subject, nextExtended,
     [versionFields(userProfile), versionFields(contactProfile)], plan.method, forecast);
+  if (plan.isSolar && plan.retry) ctx.solarCorrection = true;
   const reset = contactSwitched || plan.retry || (active && (ctx.profileVersion !== active.profileVersion ||
     ctx.method !== active.method || ctx.year !== active.year));
   const usedSignals = reset ? [] : parseUsedSignalsJson(conv.usedSignalsJson)
     .map(line => contextText(line, "assistant")).filter(Boolean);
   const lastHookTopic = !reset && conv.lastHookTopic ? contextText(conv.lastHookTopic, "assistant") || null : null;
   const priorQuestions = previous.map(q => contextText(q, "user")).filter(Boolean);
-  const evidence: Evidence = { solar: forecast?.chart, period: forecast?.solar ? forecast : undefined, contact: !!contactProfile };
+  const evidence: Evidence = { birthDate: selected.birthDate, solar: forecast?.chart, period: forecast?.solar ? forecast : undefined, contact: !!contactProfile };
 
   const shortAffirmationOrContinuation =
     isShortHookAffirmation(normalizedContent) || isShortContinuationPhrase(normalizedContent);
@@ -608,11 +613,14 @@ router.post("/conversations/:id/messages", async (req, res) => {
   const methodRequired = ({ arc: "солнечная дуга", progressions: "прогрессии", synastry: "синастрия" } as Record<string, string>)[plan.method];
   const systemPrompt = buildSystemPrompt(
     userProfile, contactProfile,
-    contactProfile ? [] : userMemories.map(m => ({ content: personalMemory(m.content) })).filter(m => m.content),
+    contactProfile || ctx.solarCorrection ? [] : userMemories.map(m => ({ content: personalMemory(m.content) })).filter(m => m.content),
     nextExtended, usedSignals, lastHookTopic, hookAffirmation, isShortContinuation,
     topicAccompaniment, forecast, [normalizedContent, methodRequired].join(" "), evidence,
   ) + `\nМетод: ${ctx.method}. Предыдущие интерпретации и память нужны для понимания разговора. Источник положений — только свежие расчёты. Не повторяй даты периода, сервер выводит их отдельно.${plan.limited ? " Объясни только доступную часть без дат и помесячных выводов." : ""}`;
-  const llmMessages = dialogue(history, normalizedContent);
+  // Keep the user's request, but never reintroduce superseded interpretations on follow-ups.
+  const boundary = ctx.solarCorrection ? history.length :
+    history.reduce((last, m, i) => m.role === "user" && m.chatContext?.solarCorrection ? i : last, -1);
+  const llmMessages = dialogue(history.filter((m, i) => m.role === "user" || i >= boundary), normalizedContent);
 
   try {
     messageCharge = await commitMessageSend({

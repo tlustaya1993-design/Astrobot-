@@ -14,6 +14,7 @@ export type ChatContext = {
   until?: string;
   profileVersion: string;
   calculationId: string;
+  solarCorrection?: boolean;
   status: "pending" | "complete" | "failed";
   extended: boolean;
 };
