@@ -1,3 +1,5 @@
+import { awaitingDelivery, settleRestoredRequest, type Delivery } from "@/lib/chat-request";
+import { SolarCityCard, type CityPrompt, type SolarPlace } from "@/components/SolarCityCard";
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { useRoute, useLocation } from 'wouter';
 import { Send, Sparkles, ChevronLeft, Copy, RotateCcw, MessageSquare, User, BookOpen } from 'lucide-react';
@@ -288,6 +290,19 @@ function alignScrollAfterUserSend(
 }
 
 
+function AnswerProgress() {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const start = Date.now();
+    const timer = setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <span className="text-sm text-muted-foreground">
+    <span role="status">{seconds < 15 ? "Готовлю ответ" : "Покажу ответ после проверки"}</span>
+    <span aria-hidden="true"> · {seconds} с</span>
+  </span>;
+}
+
 export default function Chat() {
   const reduceMotion = useReducedMotion() ?? false;
   const webVibrateAvailable = useMemo(
@@ -340,6 +355,10 @@ export default function Chat() {
       request: { headers: getAuthHeaders() },
       query: {
         queryKey: getGetOpenaiConversationQueryKey(conversationId || 0),
+        refetchOnMount: "always",
+        refetchOnReconnect: "always",
+        refetchOnWindowFocus: "always",
+        refetchInterval: query => awaitingDelivery(query.state.data?.messages) ? 3000 : false,
         enabled: !!conversationId,
       }
     }
@@ -347,7 +366,7 @@ export default function Chat() {
 
   const {
     localMessages,
-    isStreaming,
+    isStreaming: streamingLocally,
     streamingConversationId,
     sendMessage,
     removeLocalMessages,
@@ -355,6 +374,11 @@ export default function Chat() {
     closePaywall,
     failureCount,
   } = useChatStream();
+  useEffect(() => {
+    settleRestoredRequest(conversation?.messages.at(-1) as Delivery | undefined);
+  }, [conversation?.messages]);
+  const serverPending = awaitingDelivery(conversation?.messages);
+  const isStreaming = streamingLocally || serverPending;
   const [inputValue, setInputValue] = useState(() => {
     const draft = readPaymentDraft();
     if (draft?.text && (!draft.conversationId || !conversationId || draft.conversationId === conversationId)) return draft.text;
@@ -457,7 +481,7 @@ export default function Chat() {
   // ~30ms re-render during streaming. Re-runs only when persisted messages
   // or localMessages actually change.
   const isStreamVisibleHere =
-    isStreaming &&
+    streamingLocally &&
     streamingConversationId != null &&
     conversationId === streamingConversationId;
 
@@ -963,8 +987,12 @@ export default function Chat() {
   const quotaProfile = me as (typeof me & MeQuota) | undefined;
   const availableRequests = getAvailableRequests(quotaProfile);
   const nextRequestCost = getRequestCost(inputValue, selectedContactId, contactExtendedMode);
+  const pendingCity = conversation?.messages.at(-1) as (Delivery & { solarCard?: CityPrompt }) | undefined;
+  const cityCard = pendingCity?.subject === (selectedContactId == null ? "subject:self" : "subject:contact:" + selectedContactId)
+    ? pendingCity.solarCard : undefined;
+  const cityPreflight = !!cityCard || /соляр(?!н\S*\s+дуг)|солнечн\S*\s+возвращени|solar return/i.test(inputValue);
   const cannotAffordNext =
-    Boolean(inputValue.trim())
+    !cityPreflight && Boolean(inputValue.trim())
     && availableRequests != null
     && Number.isFinite(availableRequests)
     && nextRequestCost > availableRequests;
@@ -1020,9 +1048,17 @@ export default function Chat() {
     }
   };
 
+  const chooseCity = async (place: SolarPlace) => {
+    if (!cityCard || isStreaming || sending.current) return;
+    sending.current = true;
+    try {
+      await sendMessage(cityCard.original, selectedContactId, contactExtendedMode, conversationId,
+        { deliveryId: cityCard.deliveryId, place });
+    } finally { sending.current = false; }
+  };
   const submitQuestion = async () => {
     if (!inputValue.trim() || isStreaming || inputTooLong) return;
-    if (!canAffordText(inputValue)) {
+    if (!cityPreflight && !canAffordText(inputValue)) {
       toast({
         title: 'Не хватает запросов',
         description: 'Сократите вопрос или пополните пакет.',
@@ -1070,7 +1106,9 @@ export default function Chat() {
     // При новом сообщении включаем автоследование заново.
     autoScrollEnabledRef.current = true;
     try {
-      const newConvId = await sendMessage(text, selectedContactId, contactExtendedMode, conversationId);
+      const resume = cityCard && !/соляр|натал|транзит|синастри|прогноз/i.test(text) ? cityCard : undefined;
+      const newConvId = await sendMessage(resume?.original ?? text, selectedContactId, contactExtendedMode, conversationId,
+        resume ? { deliveryId: resume.deliveryId, answer: text } : undefined);
       if (newConvId && review) {
         try { localStorage.setItem(review, String(newConvId)); } catch { /* chat history is still available */ }
       }
@@ -1719,7 +1757,13 @@ export default function Chat() {
               </motion.div>
             )}
 
+            {serverPending && !streamingLocally && <p role="status" className="text-center text-sm">Ответ готовится. Он появится здесь автоматически.</p>}
             {displayMessages.map((msg, idx) => {
+              if ((msg as { solarCard?: CityPrompt }).solarCard) {
+                return cityCard && !isStreaming ? <SolarCityCard key={msg.id} card={cityCard}
+                  question={msg.content} busy={isStreaming} onSelect={chooseCity}/> : null;
+              }
+              const delivery = msg as Delivery;
               const isErrMsg = msg.role === 'assistant' && !!msg.content?.trim() && isErrorMessage(msg.content);
               const precedingUserMsg = isErrMsg
                 ? displayMessages.slice(0, idx).reverse().find(m => m.role === 'user') ?? null
@@ -1741,6 +1785,12 @@ export default function Chat() {
                 <div className="chat-day-rule" role="separator">
                   <span>{dayLabel}</span>
                 </div>
+              )}
+              {delivery.status === "failed" && msg.role === "user" && (
+                <p role="status" className="text-center text-xs text-muted-foreground">Ответ не завершён. Можно повторить запрос.</p>
+              )}
+              {delivery.subject && delivery.subject !== (selectedContactId ? "subject:contact:" + selectedContactId : "subject:self") && msg.role === "assistant" && (
+                <p className="text-center text-xs text-muted-foreground">Ответ для другого профиля</p>
               )}
               <motion.div
                 data-chat-row={msg.role}
@@ -1788,6 +1838,7 @@ export default function Chat() {
                           }
                         />
                       ) : (
+                        isStreamingMsg ? <AnswerProgress /> :
                         <div className="flex space-x-1 py-1 not-prose">
                           <svg className="w-1.5 h-1.5 text-primary typing-dot" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" /></svg>
                           <svg className="w-1.5 h-1.5 text-primary typing-dot" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" /></svg>

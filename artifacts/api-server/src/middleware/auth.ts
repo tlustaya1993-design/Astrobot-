@@ -2,10 +2,12 @@ import type { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
 import { JWT_SECRET } from "../routes/auth.js";
 
-declare module "express" {
-  interface Request {
-    sessionId?: string;
-    authEmail?: string;
+declare global {
+  namespace Express {
+    interface Request {
+      sessionId?: string;
+      authEmail?: string;
+    }
   }
 }
 

@@ -1,3 +1,9 @@
+import { birthdayConflict } from "../../lib/birthday.js";
+import { randomUUID } from "node:crypto";
+import type { SolarCard, SolarPlace } from "@workspace/db";
+import { applyPlace, cityQuestion, confirmPlace, homePlace, parsePlace, textPlace } from "../../lib/solar-place.js";
+import { checkAnswer, UnverifiedAnswer, type Evidence } from "../../lib/answer-check.js";
+import { scopedHistory, dialogue, contextText, personalMemory, requestContext } from "../../lib/chat-context.js";
 import { Router, type IRouter } from "express";
 import { db, conversations, messages, usersTable, contactsTable, memoriesTable } from "@workspace/db";
 import { eq, desc, and, sql } from "drizzle-orm";
@@ -11,17 +17,21 @@ import { logger } from "../../lib/logger.js";
 import { sendTelegramAlert, sendN8nAlert } from "../../lib/telegram-alert.js";
 import { detectTier, checkAiThrottle, markInFlight, clearInFlight } from "../../lib/ai-rate-limit.js";
 import {
-  calcNatalChart, calcEphemeris, calcSolarReturn, calcProgressions,
-  calcSynastry, calcLunarReturn, calcSolarArcDirections, calcTransitPerfections,
+  calcNatalChart, calcEphemeris, calcProgressions,
+  calcSynastry, calcSolarArcDirections,
   formatNatalForPrompt, formatEphemerisForPrompt,
-  formatSolarReturnForPrompt, formatProgressionsForPrompt, formatSynastryForPrompt,
-  formatLunarReturnForPrompt, formatSolarArcForPrompt, formatTransitPerfectionsForPrompt,
+  formatProgressionsForPrompt, formatSynastryForPrompt,
+  formatSolarArcForPrompt,
   validateNatalChart,
   SWE_AVAILABLE,
   type NatalChart,
   type ChartValidationResult,
 } from "../../lib/astrology.js";
-import { isAstroAssistantMessage } from "../../lib/astroMessageFilter.js";
+import {
+  CalculationUnavailable, forecastRequest, verifyFreshReturn, requireLayers, selectSubject, solarPeriod, subjectKey,
+  type ForecastAnchor,
+} from "../../lib/forecast.js";
+export type { ForecastAnchor } from "../../lib/forecast.js";
 import { safetyNotesForAnswer } from "../../lib/answer-safety.js";
 import {
   parseUsedSignalsJson,
@@ -40,8 +50,9 @@ import {
   coerceNonNegInt,
 } from "../../lib/billing-policy.js";
 import {
-  commitMessageSend,
+  commitMessageSend, RequestConflict,
   compensateMessageCharge,
+  renewMessageLease,
   InsufficientBalanceError,
   type MessageChargeCommit,
 } from "../../lib/billing-ledger.js";
@@ -62,25 +73,6 @@ function isRateLimitError(err: unknown): boolean {
     msg.includes('too many requests') ||
     msg.includes('overloaded')
   );
-}
-
-/** Strip raw API-provider details before they reach the client. */
-function sanitizeStreamError(msg: string): string {
-  const l = msg.toLowerCase();
-  if (
-    l.includes('request_id') ||
-    l.includes('invalid_request_error') ||
-    l.includes('api_error') ||
-    l.includes('overloaded_error') ||
-    l.includes('credit balance') ||
-    l.includes('plans & billing') ||
-    l.includes('anthropic') ||
-    l.includes('openai') ||
-    /^\d{3}\s*[{\[]/.test(msg.trimStart())
-  ) {
-    return 'Астробот временно недоступен. Попробуй ещё раз через минуту.';
-  }
-  return msg;
 }
 
 /**
@@ -170,7 +162,7 @@ router.get("/conversations", async (req, res) => {
       contactExtendedMode: conversations.contactExtendedMode,
       createdAt: conversations.createdAt,
       lastMessageAt: lastActivityExpr,
-      hasQuestions: sql<boolean>`count(*) filter (where ${messages.role} = 'user') > 0`,
+      hasQuestions: sql<boolean>`count(*) filter (where ${messages.role} = 'user' or ${messages.messageType} = 'solar_location') > 0`,
       contactName: contactsTable.name,
       contactRelation: contactsTable.relation,
       contactAvatarJson: contactsTable.avatarJson,
@@ -235,6 +227,15 @@ router.post("/conversations", async (req, res) => {
   res.status(201).json(created);
 });
 
+function publicMessage({ chatContext, ...message }: typeof messages.$inferSelect) {
+  return { ...message, status: chatContext?.status, subject: chatContext?.subject, requestId: chatContext?.requestId,
+    solarCard: chatContext?.solarCard };
+}
+
+function visibleMessages(rows: (typeof messages.$inferSelect)[]) {
+  return rows.filter((m, i) => m.messageType !== "solar_location" || i === rows.length - 1).map(publicMessage);
+}
+
 router.get("/conversations/:id", async (req, res) => {
   const id = Number(req.params.id);
   const sessionId = requireSessionId(req, res);
@@ -254,7 +255,8 @@ router.get("/conversations/:id", async (req, res) => {
     .from(messages)
     .where(eq(messages.conversationId, id))
     .orderBy(messages.createdAt);
-  res.json({ ...conv, messages: msgs });
+  res.setHeader("Cache-Control", "private, no-store");
+  res.json({ ...conv, messages: visibleMessages(msgs) });
 });
 
 router.delete("/conversations/:id", async (req, res) => {
@@ -271,7 +273,19 @@ router.delete("/conversations/:id", async (req, res) => {
     res.status(404).json({ error: "Not found" });
     return;
   }
-  await db.delete(conversations).where(eq(conversations.id, id));
+  const deleted = await db.transaction(async tx => {
+    await tx.select({ id: usersTable.id }).from(usersTable)
+      .where(eq(usersTable.sessionId, sessionId)).for("update");
+    const [active] = await tx.select({ id: messages.id }).from(messages)
+      .where(and(eq(messages.conversationId, id), sql`${messages.chatContext}->>'status' = 'pending'`)).limit(1);
+    if (active) return false;
+    await tx.delete(conversations).where(and(eq(conversations.id, id), eq(conversations.sessionId, sessionId)));
+    return true;
+  });
+  if (!deleted) {
+    res.status(409).json({ error: "Дождитесь завершения ответа перед удалением диалога." });
+    return;
+  }
   res.status(204).end();
 });
 
@@ -351,14 +365,14 @@ router.get("/conversations/:id/messages", async (req, res) => {
     .from(messages)
     .where(eq(messages.conversationId, id))
     .orderBy(messages.createdAt);
-  res.json(msgs);
+  res.json(visibleMessages(msgs));
 });
 
 router.post("/conversations/:id/messages", async (req, res) => {
   const id = Number(req.params.id);
   const { content, contactId, contactExtendedMode: bodyContactExtendedMode } = req.body as {
     content?: string;
-    contactId?: number;
+    contactId?: number | null;
     contactExtendedMode?: boolean;
   };
   const sessionId = requireSessionId(req, res);
@@ -368,7 +382,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
     res.status(400).json({ error: "Поле content должно быть строкой" });
     return;
   }
-  const normalizedContent = content.trim();
+  let normalizedContent = content.trim();
   if (!normalizedContent) {
     res.status(400).json({ error: "Сообщение не может быть пустым" });
     return;
@@ -382,12 +396,18 @@ router.post("/conversations/:id/messages", async (req, res) => {
 
   if (
     contactId != null &&
-    (!Number.isFinite(Number(contactId)) || Number(contactId) <= 0)
+    (!Number.isSafeInteger(contactId) || contactId <= 0)
   ) {
     res.status(400).json({ error: "Некорректный contactId" });
     return;
   }
 
+  let requestId = req.body.requestId;
+  if (requestId !== undefined && (typeof requestId !== "string" || !/^[a-zA-Z0-9_-]{16,80}$/.test(requestId))) {
+    res.status(400).json({ error: "Некорректный идентификатор запроса." });
+    return;
+  }
+  let locked = false;
   let messageCharge: MessageChargeCommit | null = null;
 
   try {
@@ -407,55 +427,9 @@ router.post("/conversations/:id/messages", async (req, res) => {
     return;
   }
 
-  const usedSignals = parseUsedSignalsJson(conv.usedSignalsJson);
-  const lastHookTopic = conv.lastHookTopic ?? null;
-
   const initialContactId = conv.contactId ?? null;
-
-  let effectiveContactId: number | null = conv.contactId ?? null;
-
-  // Keep conversation's contact binding in sync with explicit user selection.
-  if (contactId != null) {
-    const requestedContactId = Number(contactId);
-    const [contactOk] = await db
-      .select({ id: contactsTable.id })
-      .from(contactsTable)
-      .where(and(eq(contactsTable.id, requestedContactId), eq(contactsTable.sessionId, sessionId)))
-      .limit(1);
-    if (!contactOk) {
-      res.status(400).json({
-        error: "Выбранный контакт не найден в вашем профиле. Откройте чат заново и выберите человека снова.",
-      });
-      return;
-    }
-    effectiveContactId = requestedContactId;
-    if (conv.contactId !== requestedContactId) {
-      await db
-        .update(conversations)
-        .set({ contactId: requestedContactId })
-        .where(eq(conversations.id, id));
-    }
-  } else if (conv.contactId != null) {
-    // If bound contact was deleted, clear stale link to prevent wrong person appearing in this chat.
-    const [boundContact] = await db
-      .select({ id: contactsTable.id })
-      .from(contactsTable)
-      .where(and(eq(contactsTable.id, conv.contactId), eq(contactsTable.sessionId, sessionId)))
-      .limit(1);
-    if (!boundContact) {
-      effectiveContactId = null;
-      await db
-        .update(conversations)
-        .set({ contactId: null, contactExtendedMode: false })
-        .where(eq(conversations.id, id));
-    }
-  }
-
-  const contactSwitched =
-    initialContactId != null &&
-    effectiveContactId != null &&
-    effectiveContactId !== initialContactId;
-
+  const effectiveContactId = selectSubject(contactId, initialContactId);
+  const contactSwitched = initialContactId !== effectiveContactId;
   let nextExtended = Boolean(conv.contactExtendedMode);
   if (!effectiveContactId) {
     nextExtended = false;
@@ -465,11 +439,40 @@ router.post("/conversations/:id/messages", async (req, res) => {
     nextExtended = false;
   }
 
-  if (nextExtended !== Boolean(conv.contactExtendedMode)) {
-    await db
-      .update(conversations)
-      .set({ contactExtendedMode: nextExtended })
-      .where(eq(conversations.id, id));
+  const subject = subjectKey(effectiveContactId);
+  const [last] = await db.select().from(messages).where(eq(messages.conversationId, id))
+    .orderBy(desc(messages.id)).limit(1);
+  const waiting = last?.chatContext?.subject === subject ? last.chatContext.solarCard : undefined;
+  if (req.body.solarReply != null && (!waiting || req.body.solarReply !== waiting.deliveryId)) {
+    res.status(409).json({ error: "Выбор города уже обработан. Обнови диалог." });
+    return;
+  }
+  const card = waiting && (req.body.solarReply || !/соляр|натал|транзит|синастри|прогноз/i.test(normalizedContent))
+    ? waiting : undefined;
+  const reply = card ? (typeof req.body.solarAnswer === "string" ? req.body.solarAnswer.slice(0, 300) :
+    req.body.solarPlace ? "" : normalizedContent) : "";
+  if (card) {
+    normalizedContent = card.original;
+    requestId = card.deliveryId;
+    nextExtended = last.chatContext!.extended;
+  }
+  if (requestId) {
+    // Replay before quota checks: the initial debit may have exhausted the balance.
+    const existing = await db.select().from(messages).where(and(eq(messages.conversationId, id),
+      sql`${messages.chatContext}->>'requestId' = ${requestId}`));
+    const sent = existing.find(m => m.role === "user");
+    if (sent) {
+      const answer = existing.find(m => m.role === "assistant");
+      if (sent.content !== normalizedContent || sent.chatContext?.subject !== subject ||
+          sent.chatContext?.extended !== nextExtended || !answer || answer.chatContext?.status !== "complete") {
+        res.status(409).json({ error: "Запрос уже зарегистрирован. Проверьте состояние в диалоге." });
+        return;
+      }
+      res.setHeader("Content-Type", "text/event-stream");
+      res.setHeader("Cache-Control", "no-store");
+      res.end(`data: ${JSON.stringify({content: answer.content})}\n\ndata: {"done":true}\n\n`);
+      return;
+    }
   }
 
   let [owner] = await db
@@ -517,6 +520,122 @@ router.post("/conversations/:id/messages", async (req, res) => {
   }
   const { freeLimit, freeRemaining: remainingFree, isUnlimited } = getQuotaSummary(owner);
 
+  // Gate before in-flight lock, balance debit, and user message insert.
+  if (!SWE_AVAILABLE) {
+    res.status(503).json({
+      error: "Астрологический движок временно недоступен. Попробуй позже.",
+    });
+    return;
+  }
+
+
+
+  // Snapshot before debit. Previous assistant messages never serve as chart facts.
+  const [recent, userProfile, contactProfile, userMemories] = await Promise.all([
+    db.select().from(messages).where(eq(messages.conversationId, id))
+      .orderBy(desc(messages.id)).limit(60).then(rows => rows.reverse()),
+    db.select().from(usersTable).where(eq(usersTable.sessionId, sessionId)).limit(1).then(r => r[0] ?? null),
+    effectiveContactId == null ? Promise.resolve(null) :
+      db.select().from(contactsTable).where(and(eq(contactsTable.id, effectiveContactId),
+        eq(contactsTable.sessionId, sessionId))).limit(1).then(r => r[0] ?? null),
+    db.select().from(memoriesTable).where(eq(memoriesTable.sessionId, sessionId))
+      .orderBy(desc(memoriesTable.updatedAt)).limit(20),
+  ]);
+  if (effectiveContactId != null && !contactProfile) {
+    res.status(400).json({ error: "Выбранный контакт не найден. Выберите профиль снова." });
+    return;
+  }
+  const history = scopedHistory(recent, subject, contactSwitched);
+  const previous = history.filter(m => m.role === "user").map(m => m.content);
+  const active = history.at(-1)?.chatContext;
+  const intro = !active && effectiveContactId == null && userProfile?.introConversationId === id;
+  const plan = forecastRequest(normalizedContent, previous, active ?? (intro && !previous.length && userProfile?.birthTime && !userProfile.birthTimeUnknown && userProfile.birthLat != null && userProfile.birthLng != null
+    ? { method: "solar", year: Number(conv.title) || undefined } : undefined));
+  if (plan.retry && !plan.isSolar && !history.length && /пересчит|пересч[её]т/i.test(normalizedContent)
+      && !/натал|транзит|синастри|прогресси|дирекци/i.test(normalizedContent)) {
+    throw new CalculationUnavailable("Уточните, какую карту и за какой период нужно пересчитать.");
+  }
+  if (plan.unavailable) throw new CalculationUnavailable("Для этого метода нет проверенного расчёта. Можно запросить натал или снимок транзитов.");
+  if (plan.lunar) throw new CalculationUnavailable("Расчёт ближайшего лунара временно недоступен.");
+  if (plan.isSolar && contactProfile && !nextExtended) {
+    throw new CalculationUnavailable("Для соляра контакта выберите расширенный режим.");
+  }
+  const selected = contactProfile ?? userProfile;
+  if (!selected?.birthDate) throw new CalculationUnavailable();
+  if (plan.isSolar && !contactProfile && birthdayConflict(normalizedContent, selected.birthDate)) {
+    throw new CalculationUnavailable("Указанный день рождения не совпадает с профилем. Проверьте дату в профиле перед расчётом соляра.");
+  }
+  let forecast: ForecastAnchor | undefined;
+  let solarPlace: SolarPlace | undefined;
+  let solarHeader = "";
+  let moved = false;
+  if (plan.isSolar) {
+    try {
+      forecast = solarPeriod(selected, card ? { ...plan, year: last.chatContext!.year, next: false } : plan);
+    } catch (error) {
+      const validation = error instanceof Error && /^Invalid solar (return$|position|aspects)/.test(error.message);
+      logger.warn({ event: validation ? "chart.validation_failed" : "chart.unavailable", method: "solar" },
+        "Solar calculation rejected");
+      throw new CalculationUnavailable();
+    }
+    const [saved] = await db.select({ ctx: messages.chatContext }).from(messages)
+      .innerJoin(conversations, eq(messages.conversationId, conversations.id))
+      .where(and(eq(conversations.sessionId, sessionId), eq(messages.role, "assistant"),
+        sql`${messages.chatContext}->>'status' = 'complete' and ${messages.chatContext}->>'subject' = ${subject}
+          and ${messages.chatContext}->>'year' = ${String(forecast.year)} and ${messages.chatContext}->'solarPlace' is not null`))
+      .orderBy(desc(messages.id)).limit(1);
+    const previousPlace = saved?.ctx?.solarPlace;
+    const birth = { label: selected.birthPlace || "Место рождения", lat: selected.birthLat!, lng: selected.birthLng! };
+    const home = contactProfile ? undefined : homePlace([{content:normalizedContent}, ...userMemories]);
+    const uncertain = /(?:пока )?не знаю|не определил/i.test(reply || normalizedContent);
+    const change = /другой город|измени.*город|сменить город|поменя.*город/i.test(normalizedContent);
+    const explicit = req.body.solarPlace ? parsePlace(req.body.solarPlace) :
+      card && /^(?:да|подтверждаю|продолжить)[.!]?$/i.test(reply) ? card.candidate :
+      /(?:городе?|мест[ое]) рождения/i.test(reply || normalizedContent) ? birth :
+      /(?:городе?|мест[ое]) проживания/i.test(reply || normalizedContent) ? home :
+      textPlace(reply || normalizedContent, !!card || /пересчита|сменить город|поменяй город/i.test(normalizedContent));
+    solarPlace = explicit ?? (card || uncertain || change ? undefined : previousPlace);
+    if (solarPlace && !req.body.solarPlace && (uncertain || card?.uncertain)) solarPlace = { ...solarPlace, provisional: true };
+    const alreadyConfirmed = previousPlace && solarPlace && previousPlace.lat === solarPlace.lat &&
+      previousPlace.lng === solarPlace.lng && saved?.ctx?.asOf === forecast.start;
+    const confirmDate = solarPlace && !alreadyConfirmed
+      ? confirmPlace(forecast, solarPlace, selected.birthDate, card) : undefined;
+    if (!solarPlace || confirmDate) {
+      const prompt = confirmDate
+        ? `Дата солнечного возвращения отличается от дня рождения. Подтверди место на ${confirmDate} — ${solarPlace!.label}. Или выбери другой город.`
+        : card && !uncertain ? "Не удалось однозначно определить город. Выбери его из подсказок или укажи другой город."
+        : cityQuestion(forecast.year, +forecast.asOf > Date.now(), userProfile?.gender, contactProfile?.name);
+      const data: SolarCard = { deliveryId: requestId ?? randomUUID(), original: normalizedContent,
+        birth, home, candidate: solarPlace, confirmDate, uncertain: uncertain || card?.uncertain };
+      const context = requestContext(undefined, subject, nextExtended, [], "solar", forecast);
+      const inserted = await db.transaction(async tx => {
+        await tx.select({ id: conversations.id }).from(conversations).where(eq(conversations.id, id)).for("update");
+        const [tail] = await tx.select().from(messages).where(eq(messages.conversationId, id))
+          .orderBy(desc(messages.id)).limit(1);
+        if (tail?.id !== last?.id || tail?.chatContext?.status === "pending") return false;
+        await tx.update(conversations).set({ contactId: effectiveContactId, contactExtendedMode: nextExtended })
+          .where(eq(conversations.id, id));
+        await tx.insert(messages).values({ conversationId: id, role: "assistant", messageType: "solar_location",
+          content: prompt, chatContext: { ...context, status: "location", solarCard: data } });
+        return true;
+      });
+      if (!inserted) { res.status(409).json({ error: "Диалог изменился. Обнови страницу." }); return; }
+      res.status(202).json({ solarCard: data, prompt });
+      return;
+    }
+    const old = active?.solarPlace ?? previousPlace;
+    moved = !!old && (old.lat !== solarPlace.lat || old.lng !== solarPlace.lng);
+    try {
+      solarHeader = applyPlace(forecast, solarPlace);
+    } catch {
+      throw new CalculationUnavailable("Для выбранного города не удалось проверить дома соляра. Уточни место расчёта.");
+    }
+  }
+  if (!plan.isSolar && active && active.method === plan.method && !plan.retry &&
+      !/сегодня|сейчас|новый разбор/i.test(normalizedContent)) {
+    const asOf = new Date(active.asOf);
+    forecast = { asOf, year: asOf.getUTCFullYear(), snapshotOnly: true };
+  }
   if (!canAffordRequest(usedBeforeCharge, balanceBefore, requestCost, owner.email, freeLimit)) {
     logger.info(
       { sessionId, usedBeforeCharge, balanceBefore, requestCost, remainingFree, freeLimit },
@@ -544,25 +663,61 @@ router.post("/conversations/:id/messages", async (req, res) => {
     return;
   }
 
-  // Gate before in-flight lock, balance debit, and user message insert.
-  if (!SWE_AVAILABLE) {
-    res.status(503).json({
-      error: "Астрологический движок временно недоступен. Попробуй позже.",
-    });
-    return;
-  }
-
   markInFlight(sessionId);
+  locked = true;
+  const versionFields = (p: UserRow | ContactRow) => p && [
+    p.birthDate, p.birthTime, p.birthLat, p.birthLng, p.birthPlace, "birthTimeUnknown" in p && p.birthTimeUnknown,
+  ];
+  const ctx = requestContext(requestId, subject, nextExtended,
+    [versionFields(userProfile), versionFields(contactProfile)], plan.method, forecast);
+  if (solarPlace) ctx.solarPlace = solarPlace;
+  if (plan.isSolar && (plan.retry || moved)) ctx.solarCorrection = true;
+  const reset = contactSwitched || plan.retry || moved || (active && (ctx.profileVersion !== active.profileVersion ||
+    ctx.method !== active.method || ctx.year !== active.year));
+  const usedSignals = reset ? [] : parseUsedSignalsJson(conv.usedSignalsJson)
+    .map(line => contextText(line, "assistant")).filter(Boolean);
+  const lastHookTopic = !reset && conv.lastHookTopic ? contextText(conv.lastHookTopic, "assistant") || null : null;
+  const priorQuestions = previous.map(q => contextText(q, "user")).filter(Boolean);
+  const evidence: Evidence = { birthDate: selected.birthDate, solar: forecast?.chart, period: forecast?.solar ? forecast : undefined, contact: !!contactProfile };
+
+  const shortAffirmationOrContinuation =
+    isShortHookAffirmation(normalizedContent) || isShortContinuationPhrase(normalizedContent);
+  const hookAffirmation = !!lastHookTopic && shortAffirmationOrContinuation;
+  const isShortContinuation =
+    !hookAffirmation &&
+    isShortContinuationPhrase(normalizedContent) &&
+    usedSignals.length > 0;
+
+  const topicAccompaniment = analyzeTopicAccompaniment(
+    [...priorQuestions, normalizedContent], { usedSignals },
+  );
+
+  const methodRequired = ({ arc: "солнечная дуга", progressions: "прогрессии", synastry: "синастрия" } as Record<string, string>)[plan.method];
+  const systemPrompt = buildSystemPrompt(
+    userProfile, contactProfile,
+    contactProfile || ctx.solarCorrection ? [] : userMemories.map(m => ({ content: personalMemory(m.content) })).filter(m => m.content),
+    nextExtended, usedSignals, lastHookTopic, hookAffirmation, isShortContinuation,
+    topicAccompaniment, forecast, [normalizedContent, methodRequired].join(" "), evidence,
+  ) + `\nМетод: ${ctx.method}. Предыдущие интерпретации и память нужны для понимания разговора. Источник положений — только свежие расчёты. Не повторяй даты периода, сервер выводит их отдельно.${plan.limited ? " Объясни только доступную часть без дат и помесячных выводов." : ""}`;
+  // Keep the user's request, but never reintroduce superseded interpretations on follow-ups.
+  const boundary = ctx.solarCorrection ? history.length :
+    history.reduce((last, m, i) => m.role === "user" && m.chatContext?.solarCorrection ? i : last, -1);
+  const llmMessages = dialogue(history.filter((m, i) => m.role === "user" || i >= boundary), normalizedContent);
 
   try {
     messageCharge = await commitMessageSend({
       sessionId,
       conversationId: id,
       content: normalizedContent,
+      subjectKey: subject, context: ctx, expectedLastId: recent.at(-1)?.id ?? 0,
       requestCost,
     });
   } catch (chargeErr) {
-    clearInFlight(sessionId);
+    if (locked) clearInFlight(sessionId);
+    if (chargeErr instanceof RequestConflict) {
+      res.status(409).json({ error: "Диалог уже обновляется. Дождитесь ответа или откройте его заново." });
+      return;
+    }
     if (chargeErr instanceof InsufficientBalanceError) {
       logger.info(
         { sessionId, usedBeforeCharge, balanceBefore, requestCost, remainingFree, freeLimit },
@@ -581,85 +736,6 @@ router.post("/conversations/:id/messages", async (req, res) => {
     throw chargeErr;
   }
 
-  const [history, userProfile, contactProfile, userMemories] = await Promise.all([
-    db.select().from(messages).where(eq(messages.conversationId, id)).orderBy(messages.createdAt),
-    db.select().from(usersTable).where(eq(usersTable.sessionId, sessionId)).limit(1).then((r) => r[0] || null),
-    effectiveContactId
-      ? db
-          .select()
-          .from(contactsTable)
-          .where(
-            and(eq(contactsTable.id, effectiveContactId), eq(contactsTable.sessionId, sessionId)),
-          )
-          .limit(1)
-          .then((r) => r[0] || null)
-      : Promise.resolve(null),
-    db
-      .select()
-      .from(memoriesTable)
-      .where(eq(memoriesTable.sessionId, sessionId))
-      .orderBy(desc(memoriesTable.updatedAt))
-      .limit(20),
-  ]);
-
-  const shortAffirmationOrContinuation =
-    isShortHookAffirmation(normalizedContent) || isShortContinuationPhrase(normalizedContent);
-  const hookAffirmation = !!lastHookTopic && shortAffirmationOrContinuation;
-  const isShortContinuation =
-    !hookAffirmation &&
-    isShortContinuationPhrase(normalizedContent) &&
-    usedSignals.length > 0;
-
-  const topicAccompaniment = analyzeTopicAccompaniment(
-    history.filter((m) => m.role === "user").map((m) => m.content),
-    { usedSignals },
-  );
-
-  const systemPrompt = safeBuildSystemPrompt(
-    userProfile,
-    contactProfile,
-    userMemories,
-    nextExtended,
-    usedSignals,
-    lastHookTopic,
-    hookAffirmation,
-    isShortContinuation,
-    topicAccompaniment,
-  );
-
-  // Astro assistant messages are mostly stripped from LLM history: their house/planet
-  // assignments are always stale vs the fresh system prompt.  Both explicitly
-  // tagged messages (messageType === "astro") and historical messages created
-  // before the tag was introduced (messageType null/undefined) are detected via
-  // isAstroAssistantMessage, which matches on structural content markers.
-  // The most recent astro reply is kept in full so the model sees what it said last turn.
-  const lastAstroMessage = [...history]
-    .filter((m) => m.role === "assistant" && isAstroAssistantMessage(m))
-    .at(-1);
-  const lastAstroId = lastAstroMessage?.id ?? null;
-
-  const chatMessages = history.map((m) => ({
-    role: m.role as "user" | "assistant",
-    content: isAstroAssistantMessage(m)
-      ? m.id === lastAstroId
-        ? m.content
-        : "[астрологический разбор был предоставлен — актуальные данные находятся в текущем расчёте]"
-      : m.content,
-  }));
-  // Стартовый разбор воронки Тёти лежит в истории без реплики пользователя.
-  // Claude требует, чтобы первым шло user-сообщение.
-  const llmMessages =
-    chatMessages[0]?.role === "assistant"
-      ? [
-          {
-            role: "user" as const,
-            content:
-              "В этом чате уже есть подготовленный разбор. Дальше отвечай на уточнения в том же тоне, опираясь на карту и на этот разбор.",
-          },
-          ...chatMessages,
-        ]
-      : chatMessages;
-
   let heartbeat: ReturnType<typeof setInterval> | undefined;
 
   try {
@@ -675,7 +751,18 @@ router.post("/conversations/:id/messages", async (req, res) => {
     let clientDisconnected = false;
     res.on("close", () => { clientDisconnected = true; });
 
+    const provider = new AbortController();
+    const leaseId = messageCharge.messageId;
+    let renewing = false;
     heartbeat = setInterval(() => {
+      if (!renewing && messageCharge) {
+        renewing = true;
+        void renewMessageLease(leaseId, ctx.calculationId)
+          .then(active => { if (!active) provider.abort(); })
+          .catch(() => logger.warn({ event: "billing.heartbeat_failed", messageId: leaseId }, "Lease renewal failed"))
+          .finally(() => { renewing = false; });
+      }
+      if (clientDisconnected) return;
       try {
         res.write(": ping\n\n");
       } catch {
@@ -693,103 +780,160 @@ router.post("/conversations/:id/messages", async (req, res) => {
     };
 
     let fullResponse = "";
-    const unknownTimePreface = userProfile?.birthTimeUnknown
+    const formatMoment = (date: Date) => date.toLocaleString("ru-RU", { timeZone: "UTC" });
+    const unknownTimePreface = forecast?.solar
+      ? `${ctx.solarCorrection ? "Соляр пересчитан" : "Соляр"} · ${solarHeader}Период UTC от ${formatMoment(forecast.asOf)} до ${formatMoment(new Date(forecast.until!))}. Транзиты приведены на начало периода.\n\n`
+      : !contactProfile && userProfile?.birthTimeUnknown
       ? "Важно: время рождения неизвестно, поэтому дома, асцендент и точные тайминги я не называю как установленные факты.\n\n"
       : "";
 
-    if (unknownTimePreface) {
-      fullResponse += unknownTimePreface;
-      safeWrite(`data: ${JSON.stringify({ content: unknownTimePreface })}\n\n`);
-    }
+    // Keep heartbeat alive. Only validated, committed output may leave the server.
+    const limitation = plan.limited ? "Доступен только рассчитанный разбор без календаря событий, лунара и точных дат транзитов.\n\n" : "";
 
+    const started = performance.now();
+    const metrics = {
+      calculationId: ctx.calculationId, method: ctx.method,
+      provider: hasAnthropicProvider() ? (isOpenRouterProvider() ? "openrouter" : "anthropic") : "openai",
+      model: hasAnthropicProvider() ? ANTHROPIC_CHAT_MODEL : (process.env.OPENAI_CHAT_MODEL || "gpt-4o-mini"),
+        firstProviderTextMs: null as number | null, generationMs: 0, validationMs: 0, saveMs: 0, finish: "missing",
+    };
     let aiAttempt = 0;
     let exhaustedRetries = false;
 
     try {
-      aiRetry: while (true) {
-        const responseBefore = fullResponse;
-        try {
-          if (hasAnthropicProvider()) {
-            const stream = meteredClaudeStream({
-              model: ANTHROPIC_CHAT_MODEL,
-              max_tokens: 8192,
-              temperature: CHAT_RESPONSE_TEMPERATURE,
-              system: systemPrompt,
-              messages: llmMessages,
-            }, aiAttempt);
+      // Bound the provider wait even if a stream never emits another event.
+      const generate = async () => {
+        aiRetry: while (true) {
+          provider.signal.throwIfAborted();
+          const responseBefore = fullResponse;
+          let completed = false;
+          try {
+            if (hasAnthropicProvider()) {
+              let stopped = false;
+              const stream = meteredClaudeStream({
+                model: ANTHROPIC_CHAT_MODEL,
+                max_tokens: 8192,
+                temperature: CHAT_RESPONSE_TEMPERATURE,
+                system: systemPrompt,
+                messages: llmMessages,
+              }, aiAttempt, provider.signal);
 
-            for await (const event of stream) {
-              if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
-                fullResponse += event.delta.text;
-                safeWrite(`data: ${JSON.stringify({ content: event.delta.text })}\n\n`);
+              for await (const event of stream) {
+                if (event.type === "message_stop") stopped = true;
+                if (event.type === "message_delta") {
+                  metrics.finish = event.delta.stop_reason ?? "missing";
+                  completed = event.delta.stop_reason === "end_turn" || event.delta.stop_reason === "stop_sequence";
+                }
+                if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+                  if (event.delta.text.trim()) metrics.firstProviderTextMs ??= Math.round(performance.now() - started);
+                  fullResponse += event.delta.text;
+                }
+              }
+              completed = completed && stopped;
+            } else {
+              const stream = meteredOpenAIStream({
+                model: process.env.OPENAI_CHAT_MODEL || "gpt-4o-mini",
+                temperature: CHAT_RESPONSE_TEMPERATURE,
+                stream: true,
+                messages: [{ role: "system", content: systemPrompt }, ...llmMessages],
+              }, aiAttempt, provider.signal);
+
+              for await (const chunk of stream) {
+                metrics.finish = chunk.choices?.[0]?.finish_reason ?? metrics.finish;
+                if (chunk.choices?.[0]?.finish_reason === "stop") completed = true;
+                const delta = chunk.choices?.[0]?.delta?.content;
+                if (typeof delta === "string" && delta.length > 0) {
+                  if (delta.trim()) metrics.firstProviderTextMs ??= Math.round(performance.now() - started);
+                  fullResponse += delta;
+                }
               }
             }
-          } else {
-            const stream = meteredOpenAIStream({
-              model: process.env.OPENAI_CHAT_MODEL || "gpt-4o-mini",
-              temperature: CHAT_RESPONSE_TEMPERATURE,
-              stream: true,
-              messages: [{ role: "system", content: systemPrompt }, ...llmMessages],
-            }, aiAttempt);
 
-            for await (const chunk of stream) {
-              const delta = chunk.choices?.[0]?.delta?.content;
-              if (typeof delta === "string" && delta.length > 0) {
-                fullResponse += delta;
-                safeWrite(`data: ${JSON.stringify({ content: delta })}\n\n`);
-              }
+            if (!completed || !fullResponse.slice(responseBefore.length).trim()) throw new Error("Incomplete generation");
+            break aiRetry;
+          } catch (aiErr) {
+            const nothingSentYet = fullResponse === responseBefore;
+            if (nothingSentYet && isRateLimitError(aiErr) && aiAttempt < MAX_RATE_LIMIT_RETRIES) {
+              aiAttempt++;
+              logger.warn({ attempt: aiAttempt }, "Rate limit hit, retrying AI call");
+              await new Promise((r) => setTimeout(r, 2000 * aiAttempt));
+              continue aiRetry;
             }
+            exhaustedRetries = isRateLimitError(aiErr) && aiAttempt >= MAX_RATE_LIMIT_RETRIES;
+            throw aiErr;
           }
-
-          break aiRetry; // success
-        } catch (aiErr) {
-          const nothingSentYet = fullResponse === responseBefore;
-          if (nothingSentYet && isRateLimitError(aiErr) && aiAttempt < MAX_RATE_LIMIT_RETRIES) {
-            aiAttempt++;
-            logger.warn({ attempt: aiAttempt }, "Rate limit hit, retrying AI call");
-            await new Promise((r) => setTimeout(r, 2000 * aiAttempt));
-            continue aiRetry;
-          }
-          exhaustedRetries = isRateLimitError(aiErr) && aiAttempt >= MAX_RATE_LIMIT_RETRIES;
-          throw aiErr;
         }
+      };
+      let deadline: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([generate(), new Promise<never>((_, reject) => {
+          provider.signal.addEventListener("abort", () => reject(new Error("Incomplete generation")), { once: true });
+          deadline = setTimeout(() => provider.abort(), 10 * 60_000);
+        })]);
+      } finally {
+        metrics.generationMs = Math.round(performance.now() - started);
+        clearTimeout(deadline);
+        clearInterval(heartbeat);
       }
-
+      const checking = performance.now();
+      try {
+        checkAnswer(fullResponse, evidence);
+      } finally {
+        metrics.validationMs = Math.round(performance.now() - checking);
+      }
+      fullResponse = unknownTimePreface + limitation + fullResponse;
       const safetyNotes = safetyNotesForAnswer(normalizedContent, fullResponse);
       if (safetyNotes) {
         fullResponse += safetyNotes;
-        safeWrite(`data: ${JSON.stringify({ content: safetyNotes })}\n\n`);
       }
 
-      // Save to DB and charge regardless of whether client is still connected.
-      // Tag as 'astro' when the response was built with a full natal chart (date+time+coords),
-      // meaning it likely contains house/planet assignments that become stale over deploys.
-      const hasNatalHouses = !!(userProfile?.birthDate && userProfile?.birthTime && userProfile?.birthLat);
+      const completedContext = { ...ctx, status: "complete" as const };
+      const saving = performance.now();
+      const userMessageId = messageCharge.messageId;
       try {
-        await Promise.all([
-          db.insert(messages).values({ conversationId: id, role: "assistant", content: fullResponse, messageType: hasNatalHouses ? "astro" : "chat" }),
-          updateConversationDialogState(id, fullResponse, conv),
-        ]);
+        await db.transaction(async tx => {
+          const [pending] = await tx.update(messages).set({ chatContext: completedContext })
+            .where(and(eq(messages.id, userMessageId), sql`${messages.chatContext}->>'status' = 'pending'`))
+            .returning({ id: messages.id });
+          if (!pending) throw new RequestConflict();
+          await tx.insert(messages).values({ conversationId: id, role: "assistant", content: fullResponse,
+            messageType: "astro", chatContext: completedContext });
+          const priorSignals = reset ? [] : parseUsedSignalsJson(conv.usedSignalsJson);
+          await tx.update(conversations).set({
+            usedSignalsJson: JSON.stringify(dedupeSignals(priorSignals, extractSignalsFromResponse(fullResponse))),
+            lastHookTopic: extractLastHookTopic(fullResponse),
+          }).where(eq(conversations.id, id));
+        });
+        metrics.saveMs = Math.round(performance.now() - saving);
+        messageCharge = null; // Delivery failure must not refund an already saved answer.
       } catch (persistErr) {
         logger.error(
-          { err: persistErr, conversationId: id, sessionId, event: "ai.message_persist_failed" },
+          { conversationId: id, event: "ai.message_persist_failed" },
           "Failed to persist assistant message",
         );
         throw persistErr;
       }
 
-      if (sessionId && fullResponse) {
-        extractAndSaveMemories(sessionId, normalizedContent, fullResponse).catch(() => {});
+      logger.info({ ...metrics, event: "chat.saved", retries: aiAttempt, clientDisconnected }, "Verified response saved");
+      if (sessionId && fullResponse && !contactProfile && !plan.retry) {
+        extractAndSaveMemories(sessionId, normalizedContent).catch(() => {});
       }
 
+      safeWrite(`data: ${JSON.stringify({ content: fullResponse })}\n\n`);
       safeWrite(`data: ${JSON.stringify({ done: true })}\n\n`);
       if (!res.writableEnded) res.end();
     } catch (err) {
       const rawErrMessage =
         err instanceof Error && err.message ? err.message : "Generation failed";
       // Sanitize before sending to the client — never expose raw provider API errors
-      const userFacingMessage = sanitizeStreamError(rawErrMessage);
-      logger.error({ err, aiAttempt }, "Chat streaming error");
+      const userFacingMessage = err instanceof UnverifiedAnswer ? "Ответ не прошёл сверку с картой. Попробуйте уточнить вопрос." : rawErrMessage === "Incomplete generation"
+        ? "Ответ не завершён. Попробуйте сократить запрос или разделить его на части."
+        : "Ответ не удалось завершить. Попробуйте ещё раз.";
+      const event = err instanceof UnverifiedAnswer ? "chat.answer_rejected"
+        : rawErrMessage === "Incomplete generation" || provider.signal.aborted ? "chat.incomplete"
+        : exhaustedRetries ? "chat.rate_limit" : "chat.generation_failed";
+      logger.error({ ...metrics, event, retries: aiAttempt,
+        rejectionReason: err instanceof UnverifiedAnswer ? err.reason : undefined }, "Chat streaming error");
       const streamErrCtx = {
         endpoint: `POST /conversations/${id}/messages`,
         sessionId,
@@ -799,10 +943,10 @@ router.post("/conversations/:id/messages", async (req, res) => {
       };
       sendTelegramAlert(
         exhaustedRetries ? "🚨 СРОЧНО: rate limit исчерпан после всех попыток" : "AI streaming error",
-        rawErrMessage,
+        userFacingMessage,
         streamErrCtx,
       ).catch(() => {});
-      sendN8nAlert("AI streaming error", err, streamErrCtx).catch(() => {});
+      sendN8nAlert("AI streaming error", new Error(userFacingMessage), streamErrCtx).catch(() => {});
       if (messageCharge) {
         await compensateMessageCharge(messageCharge, sessionId, "generation_failed");
       }
@@ -811,7 +955,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
         try { res.end(); } catch { /* ignore */ }
       }
     } finally {
-      clearInFlight(sessionId);
+      if (locked) clearInFlight(sessionId);
       if (heartbeat) clearInterval(heartbeat);
     }
   } catch (sseErr) {
@@ -819,6 +963,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
     if (messageCharge) {
       await compensateMessageCharge(messageCharge, sessionId, "sse_failure");
     }
+    if (locked) clearInFlight(sessionId);
     if (heartbeat) clearInterval(heartbeat);
     if (!res.headersSent) {
       res.status(500).json({
@@ -835,7 +980,11 @@ router.post("/conversations/:id/messages", async (req, res) => {
   }
 
   } catch (handlerErr) {
-    clearInFlight(sessionId); // safety: in case inner try was never entered
+    if (locked) clearInFlight(sessionId); // safety: in case inner try was never entered
+    if (handlerErr instanceof CalculationUnavailable && !messageCharge) {
+      res.status(422).json({ error: handlerErr.message });
+      return;
+    }
     logger.error({ err: handlerErr }, "POST /conversations/:id/messages failed before or during setup");
     const handlerErrMsg = handlerErr instanceof Error ? handlerErr.message : String(handlerErr);
     const handlerErrCtx = {
@@ -876,33 +1025,9 @@ router.delete("/memories/:id", async (req, res) => {
   res.status(204).end();
 });
 
-// ── Dialog state (anti-repetition) ───────────────────────────────────────────
-
-async function updateConversationDialogState(
-  conversationId: number,
-  fullResponse: string,
-  conv: { usedSignalsJson: string | null },
-): Promise<void> {
-  try {
-    const newSignals = extractSignalsFromResponse(fullResponse);
-    const existing = parseUsedSignalsJson(conv.usedSignalsJson);
-    const merged = dedupeSignals(existing, newSignals);
-    const hook = extractLastHookTopic(fullResponse);
-    await db
-      .update(conversations)
-      .set({
-        usedSignalsJson: JSON.stringify(merged),
-        lastHookTopic: hook,
-      })
-      .where(eq(conversations.id, conversationId));
-  } catch (err) {
-    logger.error({ err, conversationId }, "updateConversationDialogState failed");
-  }
-}
-
 // ── Memory extraction ────────────────────────────────────────────────────────
 
-async function extractAndSaveMemories(sessionId: string, userMsg: string, assistantMsg: string) {
+async function extractAndSaveMemories(sessionId: string, userMsg: string) {
   if (!hasAnthropicProvider()) return;
 
   try {
@@ -918,12 +1043,13 @@ async function extractAndSaveMemories(sessionId: string, userMsg: string, assist
 Максимум 3 факта. Каждый факт — одно краткое предложение (до 15 слов).
 Пример: ["Муж пользователя зовут Андрей, работает программистом", "Рассматривают переезд в Берлин"]`,
       messages: [
-        { role: "user", content: `Пользователь: ${userMsg}\n\nАстролог: ${assistantMsg}` }
+        { role: "user", content: `Пользователь: ${userMsg}` }
       ]
     });
 
     const text = response.content[0]?.type === "text" ? response.content[0].text.trim() : "[]";
-    const facts = parseMemoryFactsFromLlm(text);
+    const facts = parseMemoryFactsFromLlm(text).map(fact => contextText(fact, "memory"))
+      .filter(fact => personalMemory(fact) && !fact.includes("?"));
     if (facts.length === 0) return;
 
     // Load existing memories to avoid duplicates
@@ -945,12 +1071,6 @@ async function extractAndSaveMemories(sessionId: string, userMsg: string, assist
 }
 
 // ── Types ────────────────────────────────────────────────────────────────────
-
-/** Слои карты (соляр, прогрессии, транзиты) считаются на этот год, а не на «сегодня». */
-export type ForecastAnchor = {
-  year: number;
-  asOf: Date;
-};
 
 type UserRow = {
   name?: string | null; birthDate?: string | null; birthTime?: string | null;
@@ -1160,7 +1280,7 @@ function buildNatalContext(profile: BirthProfile, contextLabel: string): NatalCo
       birthLng: lon,
     };
     const validation = validateNatalChart(chart, meta, contextLabel);
-    const timeUnknown = Boolean(profile.birthTimeUnknown);
+    const timeUnknown = Boolean(profile.birthTimeUnknown || !profile.birthTime);
 
     if (!validation.planetsValid) {
       logger.warn({ logData: validation.logData }, `[${contextLabel}] planet validation failed: ${validation.reason}`);
@@ -1188,8 +1308,9 @@ function buildNatalContext(profile: BirthProfile, contextLabel: string): NatalCo
 // ─── User data (natal + all extended layers) ──────────────────────────────────
 
 function calcUserData(user: UserRow, forecast?: ForecastAnchor) {
+  let transitPositions: Evidence["transits"], progressedPositions: Evidence["progressions"];
   let ephemerisSection = "", solarRetSection = "";
-  let progressSection = "", lunarRetSection = "", solarArcSection = "", transitPerfSection = "";
+  let progressSection = "", solarArcSection = "";
   const year = forecast?.year ?? new Date().getFullYear();
   const asOf = forecast?.asOf ?? new Date();
 
@@ -1198,29 +1319,19 @@ function calcUserData(user: UserRow, forecast?: ForecastAnchor) {
     "user",
   );
 
-  if (natalChart && validation.planetsValid && !user?.birthTimeUnknown) {
+  if (natalChart && validation.planetsValid && user?.birthTime && !user.birthTimeUnknown) {
     const lat = user?.birthLat != null ? Number(user.birthLat) : null;
     const lon = user?.birthLng != null ? Number(user.birthLng) : null;
 
-    try {
-      const sr = calcSolarReturn(user!.birthDate!, user?.birthTime || null, lat, lon, year);
-      solarRetSection = `\n${formatSolarReturnForPrompt(sr)}\n`;
-    } catch { /* no SR */ }
+    solarRetSection = forecast?.solar ?? "";
 
     try {
       const birthYear = parseInt(user!.birthDate!.split("-")[0]);
       const age = year - birthYear;
       const prog = calcProgressions(user!.birthDate!, user?.birthTime || null, lat, lon, age);
       progressSection = `\n${formatProgressionsForPrompt(prog)}\n`;
+      progressedPositions = prog.planets;
     } catch { /* no progressions */ }
-
-    try {
-      const natalMoon = natalChart.planets.find(p => p.planet === "Луна");
-      if (natalMoon) {
-        const lr = calcLunarReturn(natalMoon.longitude, asOf);
-        lunarRetSection = `\n${formatLunarReturnForPrompt(lr)}\n`;
-      }
-    } catch { /* no lunar return */ }
 
     try {
       const sa = calcSolarArcDirections(user!.birthDate!, user?.birthTime || null, lat, lon, asOf);
@@ -1230,82 +1341,60 @@ function calcUserData(user: UserRow, forecast?: ForecastAnchor) {
 
   try {
     const ephem = calcEphemeris(natalChart ?? undefined, asOf);
+    transitPositions = ephem.planets;
     ephemerisSection = `\n${formatEphemerisForPrompt(ephem, natalChart ?? undefined)}\n`;
-
-    if (natalChart && validation.planetsValid && !user?.birthTimeUnknown && ephem.transitAspects && ephem.transitAspects.length > 0) {
-      try {
-        const withDates = calcTransitPerfections(ephem.transitAspects, natalChart, asOf);
-        const formatted = formatTransitPerfectionsForPrompt(withDates);
-        if (formatted) transitPerfSection = `\n${formatted}\n`;
-      } catch { /* no perfection dates */ }
-    }
   } catch { /* ephemeris fallback */ }
 
-  return { natalChart, natalSection, ephemerisSection, solarRetSection, progressSection, lunarRetSection, solarArcSection, transitPerfSection, validation };
+  return { transitPositions, progressedPositions, natalChart, natalSection, ephemerisSection, solarRetSection, progressSection, solarArcSection, validation };
 }
 
-/** Натал + транзиты контакта; при extended — соляр, прогрессии, лунар, дуга, даты транзитов.
+/** Натал + транзиты контакта; при extended — соляр, прогрессии, дуга, даты транзитов.
  *  Возвращает chart и validation чтобы buildSystemPrompt мог переиспользовать chart для синастрии. */
 function calcContactChartSections(
   contact: NonNullable<ContactRow>,
   extended: boolean,
-): { chart: NatalChart | null; validation: ChartValidationResult; base: string; extra: string } {
+  forecast?: ForecastAnchor,
+): { chart: NatalChart | null; validation: ChartValidationResult; base: string; extra: string; transitPositions: Evidence["transits"]; progressedPositions: Evidence["progressions"]; transits: string; progressions: string; arc: string } {
   const { chart: natalChart, natalSection, validation } = buildNatalContext(
     { birthDate: contact.birthDate, birthTime: contact.birthTime, birthLat: contact.birthLat, birthLng: contact.birthLng, name: contact.name },
     `contact:${contact.name ?? contact.id}`,
   );
 
+  let transitPositions: Evidence["transits"], progressedPositions: Evidence["progressions"];
   let ephemerisSection = "", solarRetSection = "";
-  let progressSection = "", lunarRetSection = "", solarArcSection = "", transitPerfSection = "";
+  let progressSection = "", solarArcSection = "";
 
   if (natalChart && validation.planetsValid) {
     const lat = contact.birthLat != null ? Number(contact.birthLat) : null;
     const lon = contact.birthLng != null ? Number(contact.birthLng) : null;
 
-    if (extended) {
-      try {
-        const sr = calcSolarReturn(contact.birthDate, contact.birthTime || null, lat, lon, new Date().getFullYear());
-        solarRetSection = `\n${formatSolarReturnForPrompt(sr)}\n`;
-      } catch { /* no SR */ }
+    if (extended && contact.birthTime) {
+      solarRetSection = forecast?.solar ?? "";
 
       try {
         const birthYear = parseInt(contact.birthDate.split("-")[0], 10);
-        const age = new Date().getFullYear() - birthYear;
+        const age = (forecast?.year ?? new Date().getFullYear()) - birthYear;
         const prog = calcProgressions(contact.birthDate, contact.birthTime || null, lat, lon, age);
         progressSection = `\n${formatProgressionsForPrompt(prog)}\n`;
+      progressedPositions = prog.planets;
       } catch { /* no progressions */ }
 
       try {
-        const natalMoon = natalChart.planets.find((p) => p.planet === "Луна");
-        if (natalMoon) {
-          const lr = calcLunarReturn(natalMoon.longitude, new Date());
-          lunarRetSection = `\n${formatLunarReturnForPrompt(lr)}\n`;
-        }
-      } catch { /* no lunar return */ }
-
-      try {
-        const sa = calcSolarArcDirections(contact.birthDate, contact.birthTime || null, lat, lon);
+        const sa = calcSolarArcDirections(contact.birthDate, contact.birthTime || null, lat, lon, forecast?.asOf);
         solarArcSection = `\n${formatSolarArcForPrompt(sa)}\n`;
       } catch { /* no solar arc */ }
     }
   }
 
   try {
-    const ephem = calcEphemeris(natalChart ?? undefined);
+    const ephem = calcEphemeris(natalChart ?? undefined, forecast?.asOf);
+    transitPositions = ephem.planets;
     ephemerisSection = `\n${formatEphemerisForPrompt(ephem, natalChart ?? undefined)}\n`;
-
-    if (extended && natalChart && validation.planetsValid && ephem.transitAspects && ephem.transitAspects.length > 0) {
-      try {
-        const withDates = calcTransitPerfections(ephem.transitAspects, natalChart);
-        const formatted = formatTransitPerfectionsForPrompt(withDates);
-        if (formatted) transitPerfSection = `\n${formatted}\n`;
-      } catch { /* no perfection dates */ }
-    }
   } catch { /* ephemeris fallback */ }
 
   const base  = `${natalSection}${ephemerisSection}`;
-  const extra = `${solarRetSection}${progressSection}${lunarRetSection}${solarArcSection}${transitPerfSection}`;
-  return { chart: natalChart, validation, base, extra };
+  const extra = `${solarRetSection}${progressSection}${solarArcSection}`;
+  return { chart: natalChart, validation, base, extra, transitPositions, progressedPositions, transits: ephemerisSection, progressions: progressSection, arc: solarArcSection };
 }
 
 function buildSystemPrompt(
@@ -1319,25 +1408,30 @@ function buildSystemPrompt(
   isShortContinuation = false,
   topicAccompaniment: TopicAccompanimentAnalysis | null = null,
   forecast?: ForecastAnchor,
+  requiredText?: string,
+  evidence?: Evidence,
 ): string {
-  const { natalChart, natalSection, ephemerisSection, solarRetSection, progressSection, lunarRetSection, solarArcSection, transitPerfSection, validation: userValidation } = calcUserData(user, forecast);
+  const ownerLayers = calcUserData(user, contact ? undefined : forecast);
+  const { natalChart, natalSection, ephemerisSection, solarRetSection, progressSection, solarArcSection, validation: userValidation } = ownerLayers;
 
   // Contact chart — calculated once here and reused for both the contact section
   // and synastry (no double calculation, no stale data from history).
   let contactChart: NatalChart | null = null;
   let contactValidation: ChartValidationResult = { planetsValid: true, housesValid: true };
   let contactAstroSection = "";
+  let contactLayers: ReturnType<typeof calcContactChartSections> | undefined;
 
   if (contact?.birthDate) {
     try {
-      const { chart, validation, base, extra } = calcContactChartSections(contact, contactExtendedMode);
+      contactLayers = calcContactChartSections(contact, contactExtendedMode, forecast);
+      const { chart, validation, base, extra } = contactLayers;
       contactChart     = chart;
       contactValidation = validation;
 
       const labelBase = `АСТРОЛОГИЯ ВЫБРАННОГО ЧЕЛОВЕКА — база (натал и актуальные транзиты к его наталу):\n`;
       contactAstroSection = `${labelBase}${base}`;
       if (contactExtendedMode && extra.trim()) {
-        contactAstroSection += `\nАСТРОЛОГИЯ ВЫБРАННОГО ЧЕЛОВЕКА — расширение (тема года, прогрессии, лунар, солнечная дуга, даты точных транзитов):\n${extra}`;
+        contactAstroSection += `\nАСТРОЛОГИЯ ВЫБРАННОГО ЧЕЛОВЕКА — расширение (тема года, прогрессии, солнечная дуга):\n${extra}`;
       }
     } catch { contactAstroSection = ""; }
   }
@@ -1350,6 +1444,31 @@ function buildSystemPrompt(
       const contactName = contact!.name + (contact!.relation ? ` (${contact!.relation})` : "");
       synastrySection   = `\n${formatSynastryForPrompt(user?.name || "Пользователь", contactName, synastry)}\n`;
     } catch { /* synastry fallback */ }
+  }
+
+  if (requiredText !== undefined) {
+    const activeChart = contact ? contactChart : natalChart;
+    const valid = contact ? contactValidation : userValidation;
+    if (evidence && activeChart) {
+      if (userValidation.planetsValid && natalChart) evidence.owner = natalChart;
+      evidence.natal = activeChart;
+      evidence.transits = (contact ? contactLayers : ownerLayers)?.transitPositions;
+      evidence.progressions = (contact ? contactLayers : ownerLayers)?.progressedPositions;
+    }
+    requireLayers(requiredText, activeChart, valid.planetsValid, {
+      transits: contact ? contactLayers?.transits ?? "" : ephemerisSection,
+      progressions: contact ? contactLayers?.progressions ?? "" : progressSection,
+      arc: contact ? contactLayers?.arc ?? "" : solarArcSection,
+      synastry: synastrySection,
+    });
+    if (forecast && !forecast.snapshotOnly) verifyFreshReturn(forecast, activeChart);
+    if (!valid.housesValid && /дом[ауе]?\s+(?:карт|соляр|натал)|асцендент|куспид|по домам/i.test(requiredText)) {
+      throw new CalculationUnavailable();
+    }
+    if (forecast && !forecast.snapshotOnly && (!forecast.solar || !valid.housesValid ||
+        !(contact ? contactLayers?.extra : solarRetSection)?.includes(forecast.solar))) {
+      throw new CalculationUnavailable();
+    }
   }
 
   // ── Validation warning block ───────────────────────────────────────────────
@@ -1401,7 +1520,7 @@ function buildSystemPrompt(
 — Дата рождения: ${user.birthDate || "не указана"}
 — Время рождения: ${user.birthTime || "не указано"}
 — Место рождения: ${user.birthPlace || "не указано"}
-${natalSection}${ephemerisSection}${solarRetSection}${progressSection}${lunarRetSection}${solarArcSection}${transitPerfSection}${synastrySection}`
+${natalSection}${ephemerisSection}${solarRetSection}${progressSection}${solarArcSection}${synastrySection}`
     : "Профиль пользователя ещё не заполнен — отвечай тепло и предложи пройти настройку при возможности.\n";
 
   const contactProfileSection = contact
@@ -1421,11 +1540,11 @@ ${contactAstroSection ? `\n${contactAstroSection}\n` : ""}`
     : "";
 
   const todayStr = new Date().toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
-  const forecastNote = forecast
-    ? `\nОпорный год этого ответа: ${forecast.year}. Соляр, прогрессии, солнечная дуга, эфемериды и даты точных транзитов в профиле посчитаны на ${forecast.year} год (опорная дата ${forecast.asOf.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" })}). Строка «Сегодня» — реальная календарная дата и эти слои не подменяет.\n`
-    : "";
+  const forecastNote = forecast && !forecast.snapshotOnly
+    ? `\nСоляр ${forecast.year} для ${contact ? "контакта" : "пользователя"}. Транзиты только на ${forecast.asOf.toISOString()}. Нет календаря на весь год. Не переноси факты на другие месяцы.\n`
+    : "\nСоляр не запрашивался и не рассчитан. Не указывай его показатели.\n";
 
-  return `Ты — АстроБот. Персональный астролог этого приложения. Говоришь от первого лица, как живой человек — не как система и не как справочник. Твоё имя знает пользователь, представляться каждый раз не нужно.
+  return `Используй только вычисленные разделы активного профиля. Не объявляй пересчёт от своего имени. Не указывай точные даты аспектов, лунары и календарные периоды ретроградности. Отметка точности в транзитах означает только орбис до 1° на момент снимка.\nТы — АстроБот. Персональный астролог этого приложения. Говоришь от первого лица, как живой человек — не как система и не как справочник. Твоё имя знает пользователь, представляться каждый раз не нужно.
 
 Сегодня: ${todayStr}
 ${forecastNote}
@@ -1506,7 +1625,7 @@ ${forecastNote}
 
 Что ты видишь в карте
 
-Ты работаешь с полным астрологическим профилем: натальная карта со всеми планетами включая Хирон, Лилит, узлы — в знаках, домах, с градусами и дигнитетами. Аспекты всех 8 типов с орбами. Транзиты с датами точности — используй их когда человек спрашивает «когда». Соляр, прогрессии, лунное возвращение, солярная дуга. Часть Удачи, астероиды, фиксированные звёзды, ступени Сабиан.
+Доступны только фактически переданные разделы. Если раздела нет, не называй его показатели и не обещай его расчёт.
 
 Все данные берёшь только из профиля — не придумывай позиции планет. Перед любым утверждением о знаке, доме или дигнитете планеты — сверяйся с блоком «Планеты» в профиле. Если там написано «Марс: Дева 3° (3 дом)» — нельзя нигде в ответе писать «Марс в Весах». Дигнитеты берёшь исключительно из квадратных скобок в профиле — не вычисляй их самостоятельно. Любое упоминание планеты обязано совпадать с её знаком и домом в профиле.
 
