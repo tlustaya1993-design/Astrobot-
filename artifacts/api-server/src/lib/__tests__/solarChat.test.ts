@@ -432,6 +432,7 @@ it("restores a free city card, resumes the original once and scopes the result t
   const original = "Соляр 2030. Разбери карьеру.";
   const first = JSON.parse(await send(id,original,null,"city_request_2030_self"));
   expect(first.solarCard).toMatchObject({original, birth:{label:"Лондон"},home:{label:"Казань"}});
+  expect((await read()).messages.map(m => m.content)).toEqual([original, first.prompt]);
   expect((await read()).messages.at(-1)?.solarCard).toEqual(first.solarCard);
   expect(await ledger()).toBe(start);
   expect(inputs).toHaveLength(count);
@@ -463,4 +464,9 @@ it("restores a free city card, resumes the original once and scopes the result t
   expect(await ledger()).toBe(before+1);
   expect(await send(id,"Натальная карта",null)).toContain('"done":true');
   expect(await send(id,"Транзиты сегодня",null)).toContain('"done":true');
+  const yearId = await create();
+  expect(JSON.parse(await send(yearId, "Соляр 2028", null)).prompt).toContain("2028");
+  const corrected = JSON.parse(await send(yearId, "мой др в 2026", null));
+  expect(corrected.prompt).toContain("дня рождения 2026");
+  expect(corrected.prompt).toContain("прошёл твой день рождения в 2026");
 }, 30000);

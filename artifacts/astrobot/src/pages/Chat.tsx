@@ -179,6 +179,12 @@ function formatChatTime(value: string | Date | null | undefined): string {
 }
 
 
+function leavesSolarPlace(text: string) {
+  return /соляр|натал|транзит|синастри|прогноз|текущ|нынешн|следующ|(?<![а-яё])др(?![а-яё])|день\s+рождения/i.test(text)
+    || /(?<!\d)(?:\d{2}|\d{4})\s*[-–—/]\s*(?:\d{2}|\d{4})(?!\d)/.test(text)
+    || /(?:имею в виду|я про|речь про).{0,20}20\d{2}/i.test(text);
+}
+
 function selfPrompts(): QuickPrompt[] {
   return [
     { label: 'Хочу узнать себя лучше', prompt: 'Хочу узнать себя лучше' },
@@ -686,7 +692,7 @@ export default function Chat() {
     }
     pendingScrollAfterSendRef.current = false;
     alignScrollAfterUserSend(container, prev, last);
-  }, [localMessagesForView.length]);
+  }, [localMessagesForView.length, conversation?.messages]);
 
   // Tracks the character length of the streaming assistant message.
   // Changes every ~30 ms batch-commit, so the scroll useLayoutEffect below
@@ -1106,7 +1112,7 @@ export default function Chat() {
     // При новом сообщении включаем автоследование заново.
     autoScrollEnabledRef.current = true;
     try {
-      const resume = cityCard && !/соляр|натал|транзит|синастри|прогноз/i.test(text) ? cityCard : undefined;
+      const resume = cityCard && !leavesSolarPlace(text) ? cityCard : undefined;
       const newConvId = await sendMessage(resume?.original ?? text, selectedContactId, contactExtendedMode, conversationId,
         resume ? { deliveryId: resume.deliveryId, answer: text } : undefined);
       if (newConvId && review) {
@@ -1760,8 +1766,11 @@ export default function Chat() {
             {serverPending && !streamingLocally && <p role="status" className="text-center text-sm">Ответ готовится. Он появится здесь автоматически.</p>}
             {displayMessages.map((msg, idx) => {
               if ((msg as { solarCard?: CityPrompt }).solarCard) {
-                return cityCard && !isStreaming ? <SolarCityCard key={msg.id} card={cityCard}
-                  question={msg.content} busy={isStreaming} onSelect={chooseCity}/> : null;
+                return cityCard && !isStreaming ? (
+                  <div key={msg.id} data-chat-row="assistant" className="mt-3.5">
+                    <SolarCityCard card={cityCard} question={msg.content} busy={isStreaming} onSelect={chooseCity}/>
+                  </div>
+                ) : null;
               }
               const delivery = msg as Delivery;
               const isErrMsg = msg.role === 'assistant' && !!msg.content?.trim() && isErrorMessage(msg.content);

@@ -21,7 +21,6 @@ export function SolarCityCard({ card, question, busy, onSelect }: {
     { key: "home", title: "Город проживания", city: card.home },
   ];
   return <div className="mx-auto w-full max-w-lg min-w-0 space-y-3">
-    <p className="ml-auto w-fit max-w-[90%] whitespace-pre-wrap break-words rounded-2xl bg-primary/10 px-4 py-3 text-sm">{card.original}</p>
     <fieldset disabled={busy} className="min-w-0 space-y-3 rounded-2xl border border-border bg-card p-4 text-card-foreground shadow-sm">
       <div className="flex items-center gap-2 text-sm font-medium text-primary"><MapPin size={17}/>Место встречи соляра</div>
       <p className="text-sm leading-relaxed">{question}</p>

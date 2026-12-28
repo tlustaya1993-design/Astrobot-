@@ -36,7 +36,9 @@ it("confirms another calendar date only for the actual location", () => {
 });
 
 it("uses the requested year and subject in past, future and neutral prompts", () => {
+  expect(cityQuestion(2027,true,"female")).toContain("Соляр с дня рождения 2027 до дня рождения 2028");
   expect(cityQuestion(2027,true,"female")).toContain("ты планируешь встречать свой день рождения в 2027");
+  expect(cityQuestion(2026,false,"female")).toContain("Соляр с дня рождения 2026 до дня рождения 2027");
   expect(cityQuestion(2024,false,"female")).toContain("ты встретила");
   expect(cityQuestion(2024,false,"male")).toContain("ты встретил свой");
   expect(cityQuestion(2024,false)).toContain("прошёл твой день рождения");
