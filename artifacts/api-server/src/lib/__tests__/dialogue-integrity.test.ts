@@ -111,5 +111,15 @@ describe("output is verified independently of input", () => {
       checkAnswer("Соляр 2027–2028. Солнце в Скорпионе в 6-м доме. Бюджет 180 000 рублей.", facts),
     ).not.toThrow();
     expect(() => checkAnswer("Меркурий в Скорпионе. Венера в Стрельце.", facts)).not.toThrow();
+    expect(() =>
+      checkAnswer("Соляр 2027 рассчитан на момент — 16 ноября 2027, 21:04 по Москве.", facts),
+    ).not.toThrow();
+    expect(() => checkAnswer("Луна соляра ☍ Марс соляра (орб 4.7°).", facts)).not.toThrow();
+    expect(() =>
+      checkAnswer("Марс в квадрате к Юпитеру (орб 0.3°). Луна в 12-м доме, Марс в 6-м.", facts),
+    ).not.toThrow();
+    expect(() =>
+      checkAnswer("Нужно тебе (6-й дом, Марс) и общее пространство (12-й дом, Луна).", facts),
+    ).not.toThrow();
   });
 });

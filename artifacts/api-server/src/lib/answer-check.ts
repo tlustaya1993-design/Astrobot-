@@ -72,8 +72,14 @@ function checkPeriod(line: string, period?: ForecastAnchor) {
     const month = match[3]
       ? +match[3]
       : months.findIndex((m) => new RegExp(`^(${m})`, "i").test(match[4])) + 1;
-    if (!month) continue;
-    const end = /(?:до|по|заканчивается|конец|окончание|[–—-])\s*$/i.test(line.slice(0, match.index));
+    if (!month || month > 12 || +match[2] < 1 || +match[2] > 31) continue;
+    const after = line.slice(match.index! + match[0].length);
+    const before = line.slice(0, match.index);
+    // Clock times and aspect orbs are not calendar dates: 21:04, 4.7°.
+    if (match[3] && (/[:\d]$/.test(before) || /^[:°\d]/.test(after) || /орб\S*\s*$/i.test(before))) continue;
+    const end =
+      /(?:до|по|заканчивается|конец|окончание)\s*$/i.test(before) ||
+      /\d\s*[–—-]\s*$/i.test(before);
     const iso = end ? period?.until : period?.start;
     if (
       !iso ||
@@ -108,8 +114,8 @@ export function checkAnswer(text: string, facts: Evidence) {
       throw new UnverifiedAnswer("lunar");
     if (
       /транзит|аспект|оппозиц|трин|секстил|квадрат|соединени|ретроград|ингресси/i.test(line) &&
-      /\d{1,2}[./]\d{1,2}|\d{4}-\d\d-|\d{1,2}\s+(?:янв|фев|мар|апр|мая|июн|июл|авг|сен|окт|ноя|дек)/i.test(
-        line,
+      [...line.matchAll(/\d{1,2}[./]\d{1,2}|\d{4}-\d\d-|\d{1,2}\s+(?:янв|фев|мар|апр|мая|июн|июл|авг|сен|окт|ноя|дек)/gi)].some(
+        (m) => !(/орб\S*\s*$/i.test(line.slice(Math.max(0, m.index - 8), m.index)) || /^°/.test(line.slice(m.index + m[0].length))),
       )
     )
       throw new UnverifiedAnswer("transit_date");
@@ -118,7 +124,12 @@ export function checkAnswer(text: string, facts: Evidence) {
       const prefix = line.slice(0, match.index);
       const tail = line.slice(match.index! + match[0].length, matches[i + 1]?.index).trimStart();
       const found = tail.slice(0, 70).match(sign);
-      const house = tail.slice(0, 65).match(numberedHouse);
+      let houseTail = tail.replace(/управител[ьяю]\s+\d{1,2}\s*-?\s*дом[аеу]?/gi, "");
+      if (matches[i + 1])
+        houseTail = houseTail.replace(/\d{1,2}(?:[-‑ ]?(?:м|й|ом|ый|го))?\s*дом[аеу]?\s*,?\s*$/i, "");
+      const house =
+        houseTail.slice(0, 65).match(numberedHouse) ||
+        prefix.match(/\(\s*(\d{1,2})(?:[-‑ ]?(?:м|й|ом|ый|го))?\s*дом[аеу]?\s*,\s*$/i);
       if (!found && !house) continue;
       const label = prefix.slice(-35) + " " + tail.slice(0, 22);
       const ownerClaim = /ваш[аеуи]? |тво[яиёе] |у (?:вас|тебя)/i.test(prefix.slice(-22));
