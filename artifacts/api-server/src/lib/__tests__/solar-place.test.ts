@@ -1,6 +1,6 @@
 import { it, expect } from "vitest";
 import { forecastRequest, solarPeriod } from "../forecast.js";
-import { applyPlace, cityQuestion, confirmPlace, homePlace, localReturn, parsePlace, placeCaption, rememberedPlaces, textPlace } from "../solar-place.js";
+import { applyPlace, asksSolarMove, cityQuestion, confirmPlace, homePlace, localReturn, parsePlace, placeCaption, rememberedPlaces, textPlace } from "../solar-place.js";
 
 const birth = { birthDate:"1993-11-16", birthTime:"12:00", birthLat:51.48, birthLng:0 };
 const period = () => solarPeriod(birth, forecastRequest("Соляр 2027"));
@@ -52,11 +52,19 @@ it("uses the requested year and subject in past, future and neutral prompts", ()
 it("resolves only one city and rejects invalid selection data", () => {
   expect(textPlace("Соляр 2027 в Москве")?.label).toBe("Москва");
   expect(textPlace("Встречу в Санкт-Петербурге")?.label).toBe("Санкт-Петербург");
+  expect(textPlace("Пересчитай этот соляр для Москвы.")?.label).toBe("Москва");
+  expect(textPlace("Пересчитай этот соляр на Москву.")?.label).toBe("Москва");
+  expect(textPlace("сменить город на Москву")?.label).toBe("Москва");
+  expect(textPlace("для Санкт-Петербурга")?.label).toBe("Санкт-Петербург");
+  expect(textPlace("для Казани")?.label).toBe("Казань");
   expect(textPlace("В Сочи или в Москве")).toBeUndefined();
   expect(textPlace("В Сочи или Москве")).toBeUndefined();
   expect(textPlace("Живу в Казани, соляр 2027")).toBeUndefined();
   expect(textPlace("Живу в Казани, соляр 2027 в Сочи")?.label).toBe("Сочи");
   expect(textPlace("Не в Сочи")).toBeUndefined();
+  expect(textPlace("Не для Москвы")).toBeUndefined();
+  expect(asksSolarMove("Пересчитай этот соляр для Москвы.")).toBe(true);
+  expect(asksSolarMove("Пересчитай этот соляр.")).toBe(false);
   expect(homePlace([{content:"Живу в Казани"}])?.label).toBe("Казань");
   expect(rememberedPlaces([{content:"Живу в Казани"}], textPlace("Сочи", true)).map(place => [place.hint, place.label]))
     .toEqual([["Прошлый соляр", "Сочи"], ["Город проживания", "Казань"]]);

@@ -109,6 +109,16 @@ describe("chat preflight", () => {
     expect(forecastRequest("соляр 2026-27").year).toBe(2026);
     expect(forecastRequest("соляр 2026/2027").year).toBe(2026);
     expect(solarPeriod(profile, forecastRequest("текущий соляр"), new Date("2026-12-28T12:00:00Z")).year).toBe(2026);
+    const yearEnd = new Date("2026-12-30T12:00:00Z");
+    expect(forecastRequest("Следующий соляр")).toMatchObject({ isSolar: true, next: true, year: undefined });
+    expect(forecastRequest("А теперь рассчитай мой следующий соляр.")).toMatchObject({ isSolar: true, next: true });
+    expect(solarWindows("1993-11-16", yearEnd).map((item) => [item.year, item.title])).toEqual([
+      [2026, "Текущий"],
+      [2027, "Следующий"],
+    ]);
+    expect(solarPeriod(profile, forecastRequest("Следующий соляр"), yearEnd)).toMatchObject({ year: 2027 });
+    expect(+solarPeriod(profile, forecastRequest("Следующий соляр"), yearEnd).asOf).toBeGreaterThan(+yearEnd);
+    expect(solarPeriod(profile, forecastRequest("А теперь рассчитай мой следующий соляр."), yearEnd).year).toBe(2027);
     expect(forecastRequest("мой др в 2026", [], { method: "solar", year: 2027 }).year).toBe(2026);
     expect(forecastRequest("я про 26-27", [], { method: "solar", year: 2027 }).year).toBe(2026);
     expect(forecastRequest("соляр").year).toBeUndefined();
