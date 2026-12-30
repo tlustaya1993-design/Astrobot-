@@ -741,7 +741,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
   );
 
   const methodRequired = ({ arc: "солнечная дуга", progressions: "прогрессии", synastry: "синастрия" } as Record<string, string>)[plan.method];
-  const systemPrompt = buildSystemPrompt(
+  let systemPrompt = buildSystemPrompt(
     userProfile, contactProfile,
     contactProfile || ctx.solarCorrection ? [] : userMemories.map(m => ({ content: personalMemory(m.content) })).filter(m => m.content),
     nextExtended, usedSignals, lastHookTopic, hookAffirmation, isShortContinuation,
@@ -917,13 +917,26 @@ router.post("/conversations/:id/messages", async (req, res) => {
       } finally {
         metrics.generationMs = Math.round(performance.now() - started);
         clearTimeout(deadline);
-        clearInterval(heartbeat);
       }
       const checking = performance.now();
       try {
-        checkAnswer(fullResponse, evidence);
+        try {
+          checkAnswer(fullResponse, evidence);
+        } catch (err) {
+          if (!(err instanceof UnverifiedAnswer) || aiAttempt >= 1) throw err;
+          aiAttempt++;
+          logger.warn({ calculationId: ctx.calculationId, rejectionReason: err.reason }, "Retrying unverified answer");
+          fullResponse = "";
+          systemPrompt += "\nПредыдущий черновик не прошёл сверку с расчётом. Перепиши ответ целиком и опирайся только на переданные положения, дома, аспекты и фигуры. Стеллиум называй только если в карте есть три и более планеты одного знака.";
+          await Promise.race([generate(), new Promise<never>((_, reject) => {
+            provider.signal.addEventListener("abort", () => reject(new Error("Incomplete generation")), { once: true });
+            deadline = setTimeout(() => provider.abort(), 10 * 60_000);
+          })]);
+          checkAnswer(fullResponse, evidence);
+        }
       } finally {
         metrics.validationMs = Math.round(performance.now() - checking);
+        clearTimeout(deadline);
       }
       fullResponse = unknownTimePreface + fullResponse;
       const safetyNotes = safetyNotesForAnswer(normalizedContent, fullResponse);

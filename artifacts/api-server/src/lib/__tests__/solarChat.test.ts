@@ -27,6 +27,7 @@ const output = vi.hoisted(() => ({
   finish: "stop",
   wait: Promise.resolve(),
   fromSolarPrompt: false,
+  queue: [] as string[],
 }));
 const inputs = vi.hoisted(() => [] as string[]);
 vi.mock("@workspace/db", async (importOriginal) => {
@@ -56,7 +57,7 @@ vi.mock("../metered-model.js", () => ({
   meteredOpenAIStream: async function* (request: unknown) {
     inputs.push(JSON.stringify(request));
     await output.wait;
-    let content = output.text;
+    let content = output.queue.shift() ?? output.text;
     if (output.fromSolarPrompt) {
       const system = (request as { messages: { content: string }[] }).messages[0].content;
       const solar = system.split("=== СОЛЯРНАЯ КАРТА 2027 (")[1];
@@ -487,4 +488,13 @@ it("restores a free city card, resumes the original once and scopes the result t
   expect(await ledger()).toBe(unpaid);
   const unknownNext = JSON.parse(await send(yearId, "Не помню", null));
   expect(unknownNext.solarCard.uncertain).toBe(true);
+}, 30000);
+
+it("retries once when a solar draft fails the chart check", async () => {
+  const [chat] = await db.insert(conversations).values({ sessionId: "owner", title: "retry-check" }).returning();
+  output.queue = ["В соляре стеллиум Марса и Юпитера.", "Марс и Юпитер рядом. Обсудим карту."];
+  const answer = await send(chat.id, "Соляр 2027 в Лондоне", null);
+  expect(answer).toContain("Марс и Юпитер рядом. Обсудим карту.");
+  expect(answer).not.toContain("стеллиум Марса и Юпитера");
+  expect(inputs.at(-1)).toContain("Предыдущий черновик не прошёл сверку");
 }, 30000);
