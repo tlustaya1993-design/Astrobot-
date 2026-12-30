@@ -110,6 +110,7 @@ type ChatStreamContextValue = {
     contactExtendedMode?: boolean,
     routeConversationId?: number,
     solar?: { deliveryId: string; place?: SolarPlace; answer?: string; year?: number },
+    waitSolar?: boolean,
   ) => Promise<number | undefined>;
   clearLocalMessages: () => void;
   removeLocalMessages: (ids: number[]) => void;
@@ -135,10 +136,12 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
     contactExtendedMode?: boolean,
     routeConversationId?: number,
     solar?: { deliveryId: string; place?: SolarPlace; answer?: string; year?: number },
+    waitSolar = false,
   ) => {
     const sessionId = getSessionId();
     let targetId = routeConversationId;
     const streamingAssistantId = -Date.now();
+    const solarWait = waitSolar || !!solar || /соляр/i.test(content);
 
     const tempUserMsg: OpenaiMessage = {
       id: Date.now(),
@@ -147,12 +150,13 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
       content,
       createdAt: new Date().toISOString(),
     };
-    const tempAssistantMsg: OpenaiMessage = {
+    const tempAssistantMsg: OpenaiMessage & { method?: string } = {
       id: streamingAssistantId,
       conversationId: targetId || 0,
       role: "assistant",
       content: "",
       createdAt: new Date().toISOString(),
+      ...(solarWait ? { method: "solar" } : {}),
     };
     setLocalMessages((prev) => [...prev, tempUserMsg, tempAssistantMsg]);
     setIsStreaming(true);

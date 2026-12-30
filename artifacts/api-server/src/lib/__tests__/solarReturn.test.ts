@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calcNatalChart, calcSolarReturn, formatSolarReturnForPrompt, validateSolarChart } from "../astrology.js";
+import { calcNatalChart, calcSolarReturn, formatSolarNatalOverlayForPrompt, formatSolarReturnForPrompt, relocateSolarReturn, validateSolarChart } from "../astrology.js";
 import { sweBody, sweHouses } from "../swissephAdapter.js";
 import {
   CalculationUnavailable,
@@ -165,12 +165,31 @@ describe("chat preflight", () => {
       const text = formatSolarReturnForPrompt(sample);
       expect(text).toContain("Управитель ASC соляра");
       expect(text).toContain("Управители ключевых домов");
-      expect(text).toMatch(/Северный Узел: .+\(\d+ дом\)/);
-      expect(text).toMatch(/Южный Узел: .+\(\d+ дом\)/);
+      expect(text).toMatch(/Северный Узел: .+\(солярный \d+ дом\)/);
+      expect(text).toMatch(/Южный Узел: .+\(солярный \d+ дом\)/);
+      expect(text).toContain("солярный");
       for (const pattern of sample.chart.aspectPatterns.filter((item) => item.type === "Стеллиум")) {
         expect(pattern.planets.length).toBeGreaterThanOrEqual(3);
         expect(pattern.planets.some((name) => ["Северный Узел", "Южный Узел", "Хирон", "Лилит"].includes(name))).toBe(false);
       }
     }
+  });
+  it("overlays natal planets into solar houses and lists solar-to-natal aspects", () => {
+    const natal = calcNatalChart("1993-11-16", "07:04", 51.7671248, 55.0978517);
+    const solar = calcSolarReturn("1993-11-16", "07:04", 51.7671248, 55.0978517, 2026);
+    const relocated = relocateSolarReturn(
+      solar.date,
+      natal.planets.find((planet) => planet.planet === "Солнце")!.longitude,
+      55.7558,
+      37.6173,
+    );
+    const text = formatSolarNatalOverlayForPrompt(relocated, natal);
+    expect(text).toContain("=== НАЛОЖЕНИЕ СОЛЯРА НА НАТАЛ ===");
+    expect(text).toContain("Солярное Солнце совпадает с натальным Солнцем");
+    expect(text).toMatch(/Солнце: натальный 1 дом → солярный 2 дом/);
+    expect(text).toMatch(/Луна: натальный 2 дом → солярный 2 дом/);
+    expect(text).toMatch(/соляр\.Солнце соединение натал\.Солнце \(0°\)/);
+    expect(text).not.toMatch(/соляр\.Солнце соединение натал\.Луна/);
+    expect(text).not.toMatch(/соляр\.Солнце соединение натал\.Марс/);
   });
 });

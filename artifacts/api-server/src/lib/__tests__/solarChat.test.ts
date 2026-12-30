@@ -61,7 +61,7 @@ vi.mock("../metered-model.js", () => ({
     if (output.fromSolarPrompt) {
       const system = (request as { messages: { content: string }[] }).messages[0].content;
       const solar = system.split("=== СОЛЯРНАЯ КАРТА 2027 (")[1];
-      const house = solar?.match(/Меркурий:[^\n]*?\((\d+) дом\)/)?.[1];
+      const house = solar?.match(/Меркурий:[^\n]*?\((?:солярный )?(\d+) дом\)/)?.[1];
       if (!house) throw new Error("Missing solar Mercury");
       content = `Меркурий в ${house}-м доме соляра. Обсудим рабочий график.`;
     }
@@ -208,6 +208,8 @@ it("replaces a legacy May reading, rejects date conflicts before debit and retai
     expect(fresh.date).toMatch(/^2027-11-16T06:04/);
     const request = inputs.at(-1)!;
     expect(request).toContain(JSON.stringify(astrology.formatSolarReturnForPrompt(fresh)).slice(1, -1));
+    expect(request).toContain("НАЛОЖЕНИЕ СОЛЯРА НА НАТАЛ");
+    expect(request).toContain("соляр.Солнце соединение натал.Солнце");
     expect(request).not.toMatch(/STALE_MAY_STORY|14 мая|2027-05-14|велопрогулки/);
     const mercury = fresh.chart.planets.find(p => p.planet === "Меркурий")!;
     const verified = `Меркурий в ${mercury.house}-м доме соляра.`;

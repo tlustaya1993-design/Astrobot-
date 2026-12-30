@@ -1,5 +1,5 @@
 import { birthdayConflict } from "./birthday.js";
-import type { NatalChart, PlanetPosition } from "./astrology.js";
+import { calcSynastry, type NatalChart, type PlanetPosition } from "./astrology.js";
 import type { ForecastAnchor } from "./forecast.js";
 
 export type Evidence = {
@@ -100,6 +100,41 @@ function checkPeriod(line: string, period?: ForecastAnchor) {
     throw new UnverifiedAnswer("period_year");
 }
 
+const OVERLAY_ASPECTS = new Set(["соединение", "оппозиция", "трин", "квадрат", "секстиль"]);
+
+function planetName(stem: string, chart?: NatalChart) {
+  return chart?.planets.find((item) => item.planet.toLowerCase().startsWith(stem))?.planet;
+}
+
+function checkSolarNatalOverlay(line: string, facts: Evidence) {
+  if (!facts.solar || !facts.natal) return;
+  if (!/попадает на|ложится на|накладывается на|соединя(?:ет|ется|ются)|конъюнкц/i.test(line)) return;
+  if (!/соляр/i.test(line) || !/натал/i.test(line)) return;
+
+  const solarBodies: string[] = [];
+  const natalBodies: string[] = [];
+  let mode: "solar" | "natal" | null = null;
+  planet.lastIndex = 0;
+  for (const match of line.matchAll(planet)) {
+    const local = line.slice(Math.max(0, match.index! - 28), match.index! + match[0].length + 16);
+    const name = planetName(match[1].toLowerCase(), facts.solar) ?? planetName(match[1].toLowerCase(), facts.natal);
+    if (!name) continue;
+    if (/натал/i.test(local)) mode = "natal";
+    else if (/соляр/i.test(local)) mode = "solar";
+    if (mode === "natal") natalBodies.push(name);
+    else if (mode === "solar") solarBodies.push(name);
+  }
+  if (solarBodies.length === 0 || natalBodies.length === 0) return;
+
+  const aspects = calcSynastry(facts.solar, facts.natal).aspects.filter((aspect) => OVERLAY_ASPECTS.has(aspect.aspect));
+  for (const solar of new Set(solarBodies)) {
+    for (const natal of new Set(natalBodies)) {
+      if (!aspects.some((aspect) => aspect.planet1 === solar && aspect.planet2 === natal))
+        throw new UnverifiedAnswer("solar_natal_overlay");
+    }
+  }
+}
+
 // Conservative Russian surface-form checks, not a proof of arbitrary natural language.
 export function checkAnswer(text: string, facts: Evidence) {
   const clean = text.replace(/[*_#]/g, "");
@@ -129,6 +164,7 @@ export function checkAnswer(text: string, facts: Evidence) {
       /(?:могу|давай|предлагаю|хочешь|можешь|можно).{0,48}(?:точн\S*\s+транзит|календар\S*\s+событ|лунар|транзит\S*.{0,24}отдельн)|точн\S*\s+транзит\S*\s+года|транзит\S*.{0,40}(?:можешь|можно)\s+смотр/i.test(line)
     )
       throw new UnverifiedAnswer("unavailable_offer");
+    checkSolarNatalOverlay(line, facts);
     if (/стеллиум/i.test(line)) {
       const charts = (/натал/i.test(line)
         ? [facts.natal]

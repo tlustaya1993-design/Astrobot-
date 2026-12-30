@@ -191,4 +191,12 @@ describe("output is verified independently of input", () => {
     expect(() => checkAnswer(`Северный Узел: ${north.sign}, ${north.house} дом. Южный Узел: ${south.sign}, ${south.house} дом.`, facts)).not.toThrow();
     expect(() => checkAnswer(`Северный Узел: ${south.sign}, ${south.house} дом. Южный Узел: ${north.sign}, ${north.house} дом.`, facts)).toThrow(UnverifiedAnswer);
   });
+  it("rejects a solar-natal overlay that only shares a house number", () => {
+    expect(() =>
+      checkAnswer("Солнце соляра соединяется с твоим натальным Солнцем.", facts),
+    ).not.toThrow();
+    expect(() =>
+      checkAnswer("Солнце соляра во 2-м доме попадает на твою натальную Луну и Марс во 2-м доме.", facts),
+    ).toThrow(UnverifiedAnswer);
+  });
 });

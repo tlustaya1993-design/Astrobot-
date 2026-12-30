@@ -21,7 +21,7 @@ import {
   calcSynastry, calcSolarArcDirections,
   formatNatalForPrompt, formatEphemerisForPrompt,
   formatProgressionsForPrompt, formatSynastryForPrompt,
-  formatSolarArcForPrompt,
+  formatSolarArcForPrompt, formatSolarNatalOverlayForPrompt,
   validateNatalChart,
   SWE_AVAILABLE,
   type NatalChart,
@@ -761,7 +761,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
     contactProfile || ctx.solarCorrection ? [] : userMemories.map(m => ({ content: personalMemory(m.content) })).filter(m => m.content),
     nextExtended, usedSignals, lastHookTopic, hookAffirmation, isShortContinuation,
     topicAccompaniment, forecast, [normalizedContent, methodRequired].join(" "), evidence,
-  ) + `\nМетод: ${ctx.method}. Предыдущие интерпретации и память нужны для понимания разговора. Источник положений — только свежие расчёты. Не повторяй даты периода, город и время возвращения: их показывает интерфейс.${plan.limited ? " Пользователь запросил недоступную часть. Коротко скажи, что именно из его запроса сейчас нельзя посчитать, и разбери только доступное без дат и помесячных выводов." : ""}${plan.isSolar ? "\nПравила соляра: стеллиум — три и более планеты в одном знаке или в одном доме; две планеты рядом — соединение. Не дели год на половины, сезоны, благоприятные и сложные периоды. Не называй повышенную вероятность событий без расчётной опоры. Не предлагай календарь событий, лунар и точные даты транзитов года и не пиши, что их можно посмотреть отдельно, если пользователь сам об этом не спросил. Не упоминай недоступные методы без такого запроса. Не повторяй одну мысль в нескольких разделах и не заканчивай пересказом уже сказанного. Свяжи темы соляра с натальной картой: управитель ASC, ключевые дома и повтор темы в натале. Пиши плотно: один вывод, затем опора из карты. Если запрос общий, разбери разные значимые сферы жизни по рассчитанной карте и не своди разные показатели к одному сценарию. Память и история нужны для персонализации и не заменяют разбор карты. Каждый следующий блок добавляет новый смысл и ничего не выдумывает. Показатели с одним смыслом объединяй, не повторяй тот же вывод. Если вопрос про одну сферу, держи фокус на ней. Сохрани глубину, уверенность, живой язык, смелость трактовки и персонализацию." : ""}`;
+  ) + `\nМетод: ${ctx.method}. Предыдущие интерпретации и память нужны для понимания разговора. Источник положений — только свежие расчёты. Не повторяй даты периода, город и время возвращения: их показывает интерфейс.${plan.limited ? " Пользователь запросил недоступную часть. Коротко скажи, что именно из его запроса сейчас нельзя посчитать, и разбери только доступное без дат и помесячных выводов." : ""}${plan.isSolar ? "\nПравила соляра: стеллиум — три и более планеты в одном знаке или в одном доме; две планеты рядом — соединение. Не дели год на половины, сезоны, благоприятные и сложные периоды. Не называй повышенную вероятность событий без расчётной опоры. Не предлагай календарь событий, лунар и точные даты транзитов года и не пиши, что их можно посмотреть отдельно, если пользователь сам об этом не спросил. Не упоминай недоступные методы без такого запроса. Не повторяй одну мысль в нескольких разделах и не заканчивай пересказом уже сказанного. Свяжи темы соляра с натальной картой только по блоку «НАЛОЖЕНИЕ СОЛЯРА НА НАТАЛ»: управитель ASC, ключевые дома и повтор темы в натале. Натальный дом и солярный дом — разные сетки, одинаковый номер дома не означает наложение. Солярное Солнце совпадает с натальным Солнцем. «Попадает на» пиши только если аспект есть в блоке наложения. Пиши плотно: один вывод, затем опора из карты. Если запрос общий, разбери разные значимые сферы жизни по рассчитанной карте и не своди разные показатели к одному сценарию. Память и история нужны для персонализации и не заменяют разбор карты. Каждый следующий блок добавляет новый смысл и ничего не выдумывает. Показатели с одним смыслом объединяй, не повторяй тот же вывод. Если вопрос про одну сферу, держи фокус на ней. Сохрани глубину, уверенность, живой язык, смелость трактовки и персонализацию." : ""}`;
   // Keep the user's request, but never reintroduce superseded interpretations on follow-ups.
   const boundary = ctx.solarCorrection ? history.length :
     history.reduce((last, m, i) => m.role === "user" && m.chatContext?.solarCorrection ? i : last, -1);
@@ -1335,7 +1335,7 @@ interface NatalContextResult {
  *
  * Never throws — returns chart=null on hard failure.
  */
-function buildNatalContext(profile: BirthProfile, contextLabel: string): NatalContextResult {
+function buildNatalContext(profile: BirthProfile, contextLabel: string, houseKind?: "натальный"): NatalContextResult {
   const empty: NatalContextResult = {
     chart: null,
     natalSection: "",
@@ -1369,12 +1369,12 @@ function buildNatalContext(profile: BirthProfile, contextLabel: string): NatalCo
       }
       return {
         chart,
-        natalSection: `\n${formatNatalForPrompt(chart, { omitHouses: true })}\n`,
+        natalSection: `\n${formatNatalForPrompt(chart, { omitHouses: true, houseKind })}\n`,
         validation: timeUnknown ? { ...validation, housesValid: false, reason: validation.reason ?? `${contextLabel}: birth time unknown` } : validation,
       };
     }
 
-    return { chart, natalSection: `\n${formatNatalForPrompt(chart)}\n`, validation };
+    return { chart, natalSection: `\n${formatNatalForPrompt(chart, { houseKind })}\n`, validation };
   } catch (err) {
     logger.warn({ err, contextLabel }, `[${contextLabel}] chart calculation threw`);
     return empty;
@@ -1393,6 +1393,7 @@ function calcUserData(user: UserRow, forecast?: ForecastAnchor) {
   const { chart: natalChart, natalSection, validation } = buildNatalContext(
     { birthDate: user?.birthDate, birthTime: user?.birthTime, birthTimeUnknown: user?.birthTimeUnknown, birthLat: user?.birthLat, birthLng: user?.birthLng, name: user?.name },
     "user",
+    forecast?.solar ? "натальный" : undefined,
   );
 
   if (natalChart && validation.planetsValid && user?.birthTime && !user.birthTimeUnknown) {
@@ -1400,6 +1401,9 @@ function calcUserData(user: UserRow, forecast?: ForecastAnchor) {
     const lon = user?.birthLng != null ? Number(user.birthLng) : null;
 
     solarRetSection = forecast?.solar ?? "";
+    if (solarRetSection && forecast?.chart) {
+      solarRetSection += `\n${formatSolarNatalOverlayForPrompt(forecast.chart, natalChart)}\n`;
+    }
 
     try {
       const birthYear = parseInt(user!.birthDate!.split("-")[0]);
@@ -1434,6 +1438,7 @@ function calcContactChartSections(
   const { chart: natalChart, natalSection, validation } = buildNatalContext(
     { birthDate: contact.birthDate, birthTime: contact.birthTime, birthLat: contact.birthLat, birthLng: contact.birthLng, name: contact.name },
     `contact:${contact.name ?? contact.id}`,
+    forecast?.solar ? "натальный" : undefined,
   );
 
   let transitPositions: Evidence["transits"], progressedPositions: Evidence["progressions"];
@@ -1446,6 +1451,9 @@ function calcContactChartSections(
 
     if (extended && contact.birthTime) {
       solarRetSection = forecast?.solar ?? "";
+      if (solarRetSection && forecast?.chart && natalChart) {
+        solarRetSection += `\n${formatSolarNatalOverlayForPrompt(forecast.chart, natalChart)}\n`;
+      }
 
       try {
         const birthYear = parseInt(contact.birthDate.split("-")[0], 10);
