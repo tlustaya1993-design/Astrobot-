@@ -226,6 +226,11 @@ it("replaces a legacy May reading, rejects date conflicts before debit and retai
     expect(inputs.at(-1)).toContain("рабочий график");
     expect(inputs.at(-1)).toContain("велопрогулки");
     expect(inputs.at(-1)).not.toContain("STALE_MAY_STORY");
+    expect((await accounting()).messages.at(-1)?.chatContext).toMatchObject({ method: "solar", year: 2027 });
+    expect((await accounting()).messages.at(-1)?.chatContext?.solarHeader?.place).toContain("Лондон");
+    expect(await ask("Расскажи про мой характер")).toContain('"done":true');
+    expect((await accounting()).messages.at(-1)?.chatContext?.method).toBe("natal");
+    expect(inputs.at(-1)).not.toContain("СОЛЯРНАЯ КАРТА");
   } finally {
     compute.mockRestore();
     output.fromSolarPrompt = false;
@@ -497,4 +502,18 @@ it("retries once when a solar draft fails the chart check", async () => {
   expect(answer).toContain("Марс и Юпитер рядом. Обсудим карту.");
   expect(answer).not.toContain("стеллиум Марса и Юпитера");
   expect(inputs.at(-1)).toContain("Предыдущий черновик не прошёл сверку");
+}, 30000);
+
+it("delivers the verified part of a solar draft when the retry still fails the chart check", async () => {
+  const [chat] = await db.insert(conversations).values({ sessionId: "owner", title: "salvage-check" }).returning();
+  output.queue = [
+    "Солнце в Тельце. Обсудим карту.",
+    "В соляре стеллиум Марса и Юпитера. Обсудим, как этот год меняет работу, деньги и опору, без выдуманных положений.",
+  ];
+  const answer = await send(chat.id, "Соляр 2027 в Лондоне", null);
+  expect(answer).toContain("Обсудим, как этот год меняет работу, деньги и опору, без выдуманных положений.");
+  expect(answer).not.toContain("стеллиум Марса и Юпитера");
+  expect(answer).not.toContain("Солнце в Тельце");
+  expect(answer).toContain("solarHeader");
+  expect(answer).toContain('"done":true');
 }, 30000);

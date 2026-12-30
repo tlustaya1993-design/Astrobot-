@@ -153,10 +153,15 @@ export function checkAnswer(text: string, facts: Evidence) {
       };
       const after = namedIn(line.slice(line.search(/стеллиум/i)));
       const named = after.length ? after : namedIn(line);
-      if (named.length > 0 && named.length < 3) throw new UnverifiedAnswer("stellium");
-      if (named.length >= 3) {
-        if (!charts.some((chart) => clustered(chart, named))) throw new UnverifiedAnswer("stellium");
-      } else if (!charts.some(hasCluster)) throw new UnverifiedAnswer("stellium");
+      const denied = /(?:^|[^\p{L}])(?:нет|без|не)\s+стеллиум\p{L}*|стеллиум\p{L}*\s+нет/iu.test(line);
+      if (denied) {
+        if (named.length === 0 && charts.some(hasCluster)) throw new UnverifiedAnswer("stellium");
+      } else {
+        if (named.length > 0 && named.length < 3) throw new UnverifiedAnswer("stellium");
+        if (named.length >= 3) {
+          if (!charts.some((chart) => clustered(chart, named))) throw new UnverifiedAnswer("stellium");
+        } else if (!charts.some(hasCluster)) throw new UnverifiedAnswer("stellium");
+      }
     }
     if (
       /транзит|аспект|оппозиц|трин|секстил|квадрат|соединени|ретроград|ингресси/i.test(line) &&
@@ -203,4 +208,37 @@ export function checkAnswer(text: string, facts: Evidence) {
         throw new UnverifiedAnswer("planet_position");
     }
   }
+}
+
+export function keepVerifiedAnswer(text: string, facts: Evidence) {
+  try {
+    checkAnswer(text, facts);
+    return text;
+  } catch (err) {
+    if (!(err instanceof UnverifiedAnswer)) throw err;
+  }
+  const kept = text
+    .split(/(\n+)/)
+    .map((block) => {
+      if (/^\n+$/.test(block)) return block;
+      return block
+        .split(/(?<=[.!?])\s+/)
+        .filter((sentence) => {
+          if (!sentence.trim()) return false;
+          try {
+            checkAnswer(sentence, facts);
+            return true;
+          } catch (err) {
+            if (err instanceof UnverifiedAnswer) return false;
+            throw err;
+          }
+        })
+        .join(" ");
+    })
+    .join("")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  if (kept.length < 40) return;
+  checkAnswer(kept, facts);
+  return kept;
 }

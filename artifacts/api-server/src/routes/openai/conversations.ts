@@ -2,7 +2,7 @@ import { birthdayConflict } from "../../lib/birthday.js";
 import { randomUUID } from "node:crypto";
 import type { ChatContext, SolarCard, SolarPlace } from "@workspace/db";
 import { applyPlace, cityQuestion, confirmPlace, homePlace, parsePlace, rememberedPlaces, textPlace, unknownLabel } from "../../lib/solar-place.js";
-import { checkAnswer, UnverifiedAnswer, type Evidence } from "../../lib/answer-check.js";
+import { checkAnswer, keepVerifiedAnswer, UnverifiedAnswer, type Evidence } from "../../lib/answer-check.js";
 import { scopedHistory, dialogue, contextText, personalMemory, requestContext } from "../../lib/chat-context.js";
 import { Router, type IRouter } from "express";
 import { db, conversations, messages, usersTable, contactsTable, memoriesTable } from "@workspace/db";
@@ -28,7 +28,7 @@ import {
   type ChartValidationResult,
 } from "../../lib/astrology.js";
 import {
-  CalculationUnavailable, forecastRequest, leavesSolarPlace, verifyFreshReturn, requireLayers, selectSubject, solarPeriod, solarWindows, subjectKey,
+  CalculationUnavailable, forecastRequest, keepsSolarDialogue, leavesSolarPlace, solarYearClaim, verifyFreshReturn, requireLayers, selectSubject, solarPeriod, solarWindows, subjectKey,
   type ForecastAnchor,
 } from "../../lib/forecast.js";
 export type { ForecastAnchor } from "../../lib/forecast.js";
@@ -229,7 +229,7 @@ router.post("/conversations", async (req, res) => {
 
 function publicMessage({ chatContext, ...message }: typeof messages.$inferSelect) {
   return { ...message, status: chatContext?.status, subject: chatContext?.subject, requestId: chatContext?.requestId,
-    solarCard: chatContext?.solarCard, solarHeader: chatContext?.solarHeader };
+    method: chatContext?.method, solarCard: chatContext?.solarCard, solarHeader: chatContext?.solarHeader };
 }
 
 function visibleMessages(rows: (typeof messages.$inferSelect)[]) {
@@ -480,7 +480,13 @@ router.post("/conversations/:id/messages", async (req, res) => {
     res.status(409).json({ error: "Выбор уже обработан. Обнови диалог." });
     return;
   }
-  const card = waiting && (req.body.solarReply || !leavesSolarPlace(normalizedContent))
+  const cityReply = !!req.body.solarPlace || !!textPlace(normalizedContent, true)
+    || /^(?:да|подтверждаю|продолжить)[.!]?$/i.test(normalizedContent)
+    || /(?:пока )?не знаю|не помню|не определил|город проживания|другой город/i.test(normalizedContent);
+  const startsNewDialogue = !!waiting && !req.body.solarReply && !cityReply
+    && !solarYearClaim(normalizedContent) && !keepsSolarDialogue(normalizedContent)
+    && !/соляр(?!н\S*\s+дуг)|солнечн\S*\s+возвращени/i.test(normalizedContent);
+  const card = waiting && !startsNewDialogue && (req.body.solarReply || !leavesSolarPlace(normalizedContent))
     ? waiting : undefined;
   const reply = card ? (typeof req.body.solarAnswer === "string" ? req.body.solarAnswer.slice(0, 300) :
     req.body.solarPlace ? "" : normalizedContent) : "";
@@ -826,6 +832,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
         clientDisconnected = true;
       }
     };
+    if (ctx.solarHeader) safeWrite(`data: ${JSON.stringify({ solarHeader: ctx.solarHeader, method: ctx.method })}\n\n`);
 
     let fullResponse = "";
     const unknownTimePreface = !forecast?.solar && !contactProfile && userProfile?.birthTimeUnknown
@@ -932,7 +939,15 @@ router.post("/conversations/:id/messages", async (req, res) => {
             provider.signal.addEventListener("abort", () => reject(new Error("Incomplete generation")), { once: true });
             deadline = setTimeout(() => provider.abort(), 10 * 60_000);
           })]);
-          checkAnswer(fullResponse, evidence);
+          try {
+            checkAnswer(fullResponse, evidence);
+          } catch (retryErr) {
+            if (!(retryErr instanceof UnverifiedAnswer)) throw retryErr;
+            const kept = keepVerifiedAnswer(fullResponse, evidence);
+            if (!kept) throw retryErr;
+            logger.warn({ calculationId: ctx.calculationId, rejectionReason: retryErr.reason }, "Kept verified sentences after chart check");
+            fullResponse = kept;
+          }
         }
       } finally {
         metrics.validationMs = Math.round(performance.now() - checking);
