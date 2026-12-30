@@ -203,7 +203,7 @@ router.get("/conversations", async (req, res) => {
 router.post("/conversations", async (req, res) => {
   const sessionId = requireSessionId(req, res);
   if (!sessionId) return;
-  const body = req.body as { title?: unknown; firstMessage?: unknown };
+  const body = req.body as { title?: unknown; firstMessage?: unknown; contactId?: unknown; contactExtendedMode?: unknown };
   const rawTitle = typeof body.title === "string" ? body.title.trim() : "";
   const rawFirstMessage =
     typeof body.firstMessage === "string" ? body.firstMessage.trim() : "";
@@ -220,9 +220,24 @@ router.post("/conversations", async (req, res) => {
     title = title.slice(0, 140).trimEnd();
   }
 
+  let contactId: number | null = null;
+  if (typeof body.contactId === "number" && Number.isSafeInteger(body.contactId) && body.contactId > 0) {
+    const [contact] = await db.select({ id: contactsTable.id }).from(contactsTable)
+      .where(and(eq(contactsTable.id, body.contactId), eq(contactsTable.sessionId, sessionId))).limit(1);
+    if (!contact) {
+      res.status(400).json({ error: "Выбранный контакт не найден. Выберите профиль снова." });
+      return;
+    }
+    contactId = contact.id;
+  }
   const [created] = await db
     .insert(conversations)
-    .values({ sessionId, title })
+    .values({
+      sessionId,
+      title,
+      contactId,
+      contactExtendedMode: contactId != null && body.contactExtendedMode === true,
+    })
     .returning();
   res.status(201).json(created);
 });
@@ -461,20 +476,32 @@ router.post("/conversations/:id/messages", async (req, res) => {
   }
 
   const initialContactId = conv.contactId ?? null;
-  const effectiveContactId = selectSubject(contactId, initialContactId);
-  const contactSwitched = initialContactId !== effectiveContactId;
+  let effectiveContactId = selectSubject(contactId, initialContactId);
   let nextExtended = Boolean(conv.contactExtendedMode);
   if (!effectiveContactId) {
     nextExtended = false;
   } else if (typeof bodyContactExtendedMode === "boolean") {
     nextExtended = bodyContactExtendedMode;
-  } else if (contactSwitched) {
+  } else if (initialContactId !== effectiveContactId) {
     nextExtended = false;
   }
 
-  const subject = subjectKey(effectiveContactId);
   const [last] = await db.select().from(messages).where(eq(messages.conversationId, id))
     .orderBy(desc(messages.id)).limit(1);
+  const openContact = last?.chatContext?.subject?.match(/^subject:contact:(\d+)$/);
+  const openCard = last?.chatContext?.status === "location" ? last.chatContext.solarCard : undefined;
+  if (
+    openCard &&
+    openContact &&
+    effectiveContactId == null &&
+    normalizedContent === openCard.original &&
+    req.body.solarReply == null
+  ) {
+    effectiveContactId = Number(openContact[1]);
+    nextExtended = Boolean(last?.chatContext?.extended);
+  }
+  const contactSwitched = initialContactId !== effectiveContactId;
+  const subject = subjectKey(effectiveContactId);
   const waiting = last?.chatContext?.subject === subject ? last.chatContext.solarCard : undefined;
   if (req.body.solarReply != null && (!waiting || req.body.solarReply !== waiting.deliveryId)) {
     res.status(409).json({ error: "Выбор уже обработан. Обнови диалог." });
@@ -647,7 +674,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
     const rememberedPlace = saved?.ctx?.solarPlace;
     const birth = { label: selected.birthPlace || "Место рождения", lat: selected.birthLat!, lng: selected.birthLng! };
     const home = contactProfile ? undefined : homePlace([{content:normalizedContent}, ...userMemories]);
-    const places = contactProfile ? [] : rememberedPlaces(userMemories, rememberedPlace);
+    const places = rememberedPlaces(contactProfile ? [] : userMemories, rememberedPlace);
     const uncertain = /(?:пока )?не знаю|не помню|не определил/i.test(reply || normalizedContent);
     const change = asksSolarMove(normalizedContent);
     const remembered = places.find((place) => place.label === reply);
