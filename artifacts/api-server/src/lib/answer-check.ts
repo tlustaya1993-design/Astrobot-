@@ -112,6 +112,52 @@ export function checkAnswer(text: string, facts: Evidence) {
     checkPeriod(line, facts.period);
     if (/лунар|лунное возвращение/i.test(line) && /\d|знак|дом[аеу]? |асцендент/i.test(line))
       throw new UnverifiedAnswer("lunar");
+    if (facts.period && /половин\S*\s+года|благоприятн\S*\s+период|сложн\S*\s+период|помесячн|по месяцам/i.test(line))
+      throw new UnverifiedAnswer("solar_timing");
+    if (
+      facts.period &&
+      /(?:могу|давай|предлагаю|хочешь|можешь|можно).{0,48}(?:точн\S*\s+транзит|календар\S*\s+событ|лунар|транзит\S*.{0,24}отдельн)|точн\S*\s+транзит\S*\s+года|транзит\S*.{0,40}(?:можешь|можно)\s+смотр/i.test(line)
+    )
+      throw new UnverifiedAnswer("unavailable_offer");
+    if (/стеллиум/i.test(line)) {
+      const charts = (/натал/i.test(line)
+        ? [facts.natal]
+        : /соляр/i.test(line)
+          ? [facts.solar]
+          : [facts.solar, facts.natal]
+      ).filter((chart): chart is NatalChart => !!chart);
+      const bodies = (chart: NatalChart) =>
+        chart.planets.filter((item) => !["Хирон", "Лилит", "Северный Узел", "Южный Узел"].includes(item.planet));
+      const clustered = (chart: NatalChart, stems: string[]) => {
+        const found = stems.map((stem) => bodies(chart).find((item) => item.planet.toLowerCase().startsWith(stem)));
+        if (found.some((item) => !item)) return false;
+        const signs = new Set(found.map((item) => item!.sign));
+        const houses = new Set(found.map((item) => item!.house).filter((house) => house != null));
+        return signs.size === 1 || houses.size === 1;
+      };
+      const hasCluster = (chart: NatalChart) => {
+        const counts = (key: (item: (typeof chart.planets)[number]) => string | number | undefined) => {
+          const map = new Map<string | number, number>();
+          for (const item of bodies(chart)) {
+            const value = key(item);
+            if (value == null) continue;
+            map.set(value, (map.get(value) ?? 0) + 1);
+          }
+          return [...map.values()].some((count) => count >= 3);
+        };
+        return counts((item) => item.sign) || counts((item) => item.house);
+      };
+      const namedIn = (text: string) => {
+        planet.lastIndex = 0;
+        return [...new Set([...text.matchAll(planet)].map((match) => match[1].toLowerCase()))];
+      };
+      const after = namedIn(line.slice(line.search(/стеллиум/i)));
+      const named = after.length ? after : namedIn(line);
+      if (named.length > 0 && named.length < 3) throw new UnverifiedAnswer("stellium");
+      if (named.length >= 3) {
+        if (!charts.some((chart) => clustered(chart, named))) throw new UnverifiedAnswer("stellium");
+      } else if (!charts.some(hasCluster)) throw new UnverifiedAnswer("stellium");
+    }
     if (
       /транзит|аспект|оппозиц|трин|секстил|квадрат|соединени|ретроград|ингресси/i.test(line) &&
       [...line.matchAll(/\d{1,2}[./]\d{1,2}|\d{4}-\d\d-|\d{1,2}\s+(?:янв|фев|мар|апр|мая|июн|июл|авг|сен|окт|ноя|дек)/gi)].some(

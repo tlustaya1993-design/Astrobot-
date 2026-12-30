@@ -27,6 +27,7 @@ const output = vi.hoisted(() => ({
   finish: "stop",
   wait: Promise.resolve(),
   fromSolarPrompt: false,
+  queue: [] as string[],
 }));
 const inputs = vi.hoisted(() => [] as string[]);
 vi.mock("@workspace/db", async (importOriginal) => {
@@ -56,7 +57,7 @@ vi.mock("../metered-model.js", () => ({
   meteredOpenAIStream: async function* (request: unknown) {
     inputs.push(JSON.stringify(request));
     await output.wait;
-    let content = output.text;
+    let content = output.queue.shift() ?? output.text;
     if (output.fromSolarPrompt) {
       const system = (request as { messages: { content: string }[] }).messages[0].content;
       const solar = system.split("=== СОЛЯРНАЯ КАРТА 2027 (")[1];
@@ -135,7 +136,7 @@ it("switches contact to self, recomputes after edits and blocks failed calculati
     contactExtendedMode: false,
   });
   await db.update(usersTable).set({ birthTime: "00:00" });
-  expect(await send(chat.id, "Ошибка, пересчитай", null)).toContain("16.11.2027, 06:04");
+  expect(await send(chat.id, "Ошибка, пересчитай", null)).toContain('"done":true');
   expect(inputs[2]).toContain("2027-11-16T06:04");
   expect(inputs[2]).not.toMatch(/2027-11-16T18:04:|OLD_UNTRUSTED/);
   expect(inputs[2]).not.toContain("совместный бюджет");
@@ -211,9 +212,12 @@ it("replaces a legacy May reading, rejects date conflicts before debit and retai
     const mercury = fresh.chart.planets.find(p => p.planet === "Меркурий")!;
     const verified = `Меркурий в ${mercury.house}-м доме соляра.`;
     expect(corrected).toContain(verified);
-    expect(corrected).toContain("16.11.2027, 06:04");
+    expect(corrected).not.toContain("Период UTC");
+    expect(corrected).not.toContain("Доступен только рассчитанный разбор");
     const latest = (await accounting()).messages.at(-1)!;
     expect(latest.chatContext?.asOf).toBe(fresh.date);
+    expect(latest.chatContext?.solarHeader).toMatchObject({ year: 2027, place: "Лондон, Великобритания", returnTime: "06:04" });
+    expect(latest.content).not.toContain("Europe/London");
     expect(latest.chatContext?.calculationId).not.toBe(first.chatContext?.calculationId);
     expect(latest.content).toContain(verified);
     output.fromSolarPrompt = false;
@@ -438,30 +442,32 @@ it("restores a free city card, resumes the original once and scopes the result t
   expect(await ledger()).toBe(start);
   expect(inputs).toHaveLength(count);
   const answer = await send(id,"В Москве",null);
-  expect(answer).toContain("Москва · 16.11.2030, 14:34");
+  expect(answer).toContain("Обсудим приоритеты.");
+  expect(answer).not.toContain("Период UTC");
   expect(inputs.at(-1)).toContain(original);
   expect((await read()).messages.map(m=>m.content)).toHaveLength(2);
   expect((await read()).messages[0].content).toBe(original);
   expect(await send(id,original,null,undefined,false,{solarReply:first.solarCard.deliveryId})).toContain("error");
   expect(await ledger()).toBe(start+1);
   expect(await account()).toMatchObject({...profile,requestsBalance:39,requestsUsed:51});
-  expect(await send(await create(),"Соляр 2030",null)).toContain("Москва ·");
-  expect(await send(id,"Пересчитай соляр 2030 в Париже",null)).toContain("Париж ·");
-  expect(inputs.at(-1)).toContain("Europe/Paris");
+  expect(await send(await create(),"Соляр 2030",null)).toContain('"done":true');
+  expect(await send(id,"Пересчитай соляр 2030 в Париже",null)).toContain('"done":true');
+  expect(inputs.at(-1)).toContain("Париж, Франция");
+  expect(inputs.at(-1)).toContain("Управитель ASC соляра");
   expect(await send(id,"Соляр 2031",null)).toContain("solarCard");
   const unknown = JSON.parse(await send(id,"Пока не знаю",null));
   expect(unknown.solarCard.uncertain).toBe(true);
   const conditional = await send(id,"Соляр 2031",null,undefined,false,{
     solarReply:unknown.solarCard.deliveryId,solarPlace:{...unknown.solarCard.birth, provisional:true}
   });
-  expect(conditional).toContain("Предварительный расчёт");
+  expect(conditional).toContain('"done":true');
   const contact = JSON.parse(await send(id,"Соляр 2030",partner.id));
   expect(contact.prompt).toContain("Тест");
   expect(contact.solarCard.home).toBeUndefined();
   const date = JSON.parse(await send(id,"Соляр 2027 в Токио",partner.id));
   expect(date.solarCard.confirmDate).toContain("17.11.2027");
   const before = await ledger();
-  expect(await send(id,"Да",partner.id)).toContain("Токио · 17.11.2027");
+  expect(await send(id,"Да",partner.id)).toContain('"done":true');
   expect(await ledger()).toBe(before+1);
   expect(await send(id,"Натальная карта",null)).toContain('"done":true');
   expect(await send(id,"Транзиты сегодня",null)).toContain('"done":true');
@@ -482,4 +488,13 @@ it("restores a free city card, resumes the original once and scopes the result t
   expect(await ledger()).toBe(unpaid);
   const unknownNext = JSON.parse(await send(yearId, "Не помню", null));
   expect(unknownNext.solarCard.uncertain).toBe(true);
+}, 30000);
+
+it("retries once when a solar draft fails the chart check", async () => {
+  const [chat] = await db.insert(conversations).values({ sessionId: "owner", title: "retry-check" }).returning();
+  output.queue = ["В соляре стеллиум Марса и Юпитера.", "Марс и Юпитер рядом. Обсудим карту."];
+  const answer = await send(chat.id, "Соляр 2027 в Лондоне", null);
+  expect(answer).toContain("Марс и Юпитер рядом. Обсудим карту.");
+  expect(answer).not.toContain("стеллиум Марса и Юпитера");
+  expect(inputs.at(-1)).toContain("Предыдущий черновик не прошёл сверку");
 }, 30000);

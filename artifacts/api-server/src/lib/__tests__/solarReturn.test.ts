@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { calcNatalChart, calcSolarReturn, validateSolarChart } from "../astrology.js";
+import { calcNatalChart, calcSolarReturn, formatSolarReturnForPrompt, validateSolarChart } from "../astrology.js";
 import { sweBody, sweHouses } from "../swissephAdapter.js";
 import {
   CalculationUnavailable,
@@ -144,5 +144,21 @@ describe("chat preflight", () => {
     const layers = { transits: "ok", progressions: "", arc: "", synastry: "" };
     expect(() => requireLayers("натал", null, true, layers)).toThrow();
     expect(() => requireLayers("прогрессии", calcNatalChart(...birth), true, layers)).toThrow();
+  });
+  it("keeps stellium labels to three planets and passes house rulers on several charts", () => {
+    const samples = [
+      calcSolarReturn("1993-11-16", "12:00", 51.48, 0, 2027),
+      calcSolarReturn("1988-03-02", "08:15", 55.7558, 37.6173, 2026),
+      calcSolarReturn("2000-02-29", "21:40", 59.9343, 30.3351, 2027),
+    ];
+    for (const sample of samples) {
+      const text = formatSolarReturnForPrompt(sample);
+      expect(text).toContain("Управитель ASC соляра");
+      expect(text).toContain("Управители ключевых домов");
+      for (const pattern of sample.chart.aspectPatterns.filter((item) => item.type === "Стеллиум")) {
+        expect(pattern.planets.length).toBeGreaterThanOrEqual(3);
+        expect(pattern.planets.some((name) => ["Северный Узел", "Южный Узел", "Хирон", "Лилит"].includes(name))).toBe(false);
+      }
+    }
   });
 });

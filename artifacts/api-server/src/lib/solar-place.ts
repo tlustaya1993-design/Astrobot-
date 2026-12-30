@@ -1,4 +1,4 @@
-import type { SolarCard, SolarPlace } from "@workspace/db";
+import type { SolarCard, SolarHeader, SolarPlace } from "@workspace/db";
 import { CITIES, normalizeCityQuery } from "./city-catalog.js";
 import { getIanaTimezone } from "./timezoneUtils.js";
 import { CalculationUnavailable, type ForecastAnchor } from "./forecast.js";
@@ -101,14 +101,45 @@ export function confirmPlace(anchor: ForecastAnchor, place: SolarPlace, birthday
   return stamp;
 }
 
-export function applyPlace(anchor: ForecastAnchor, place: SolarPlace) {
+export function placeCaption(place: SolarPlace) {
+  const city = CITIES.find((item) => item.name === place.label)
+    ?? CITIES.find((item) => Math.abs(item.lat - place.lat) < 0.05 && Math.abs(item.lng - place.lng) < 0.05);
+  return city?.country ? `${city.name}, ${city.country}` : place.label;
+}
+
+function localParts(iso: string, zone: string) {
+  const date = new Date(iso);
+  return {
+    day: date.toLocaleDateString("en-CA", { timeZone: zone }),
+    time: date.toLocaleTimeString("ru-RU", { timeZone: zone, hour: "2-digit", minute: "2-digit", hour12: false }),
+  };
+}
+
+export function solarHeader(anchor: ForecastAnchor, place: SolarPlace, recalculated = false): SolarHeader {
+  const zone = getIanaTimezone(place.lat, place.lng);
+  if (!zone || !anchor.start || !anchor.until) throw new CalculationUnavailable("Не удалось определить часовой пояс. Уточни город.");
+  const start = localParts(anchor.start, zone);
+  const end = localParts(anchor.until, zone);
+  return {
+    year: anchor.year,
+    place: placeCaption(place),
+    periodFrom: start.day,
+    periodTo: end.day,
+    returnTime: start.time,
+    provisional: place.provisional === true,
+    recalculated,
+    calculation: { utc: anchor.start, untilUtc: anchor.until, timezone: zone },
+  };
+}
+
+export function applyPlace(anchor: ForecastAnchor, place: SolarPlace, recalculated = false) {
   const date = anchor.start!;
   const chart = relocateSolarReturn(date, anchor.natalSun!, place.lat, place.lng);
-  const stamp = localReturn(anchor, place).stamp;
-  const prefix = place.label + " · " + stamp + ". " +
-    (place.provisional ? "Предварительный расчёт. Дома, ASC и MC условны и зависят от места встречи соляра. " : "");
+  const header = solarHeader(anchor, place, recalculated);
   anchor.chart = chart;
-  anchor.solar = "Период соляра [" + date + ", " + anchor.until + ") UTC. " + prefix +
-    "Это не дата рождения.\n" + formatSolarReturnForPrompt({ chart, date, year: anchor.year }) + "\n";
-  return prefix;
+  anchor.solar = "Место встречи: " + header.place + ". Период соляра с " + header.periodFrom +
+    " по " + header.periodTo + ". Это не дата рождения.\n" +
+    (place.provisional ? "Предварительный расчёт: дома, ASC и MC условны и зависят от места встречи соляра.\n" : "") +
+    formatSolarReturnForPrompt({ chart, date, year: anchor.year }) + "\n";
+  return header;
 }

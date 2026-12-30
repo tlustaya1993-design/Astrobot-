@@ -122,4 +122,37 @@ describe("output is verified independently of input", () => {
       checkAnswer("Нужно тебе (6-й дом, Марс) и общее пространство (12-й дом, Луна).", facts),
     ).not.toThrow();
   });
+  it("rejects a two-planet stellium, unsupported timing and unavailable offers", () => {
+    const bare = {
+      ...facts,
+      solar: { ...facts.solar!, aspectPatterns: [] },
+      natal: { ...facts.natal!, aspectPatterns: [] },
+    };
+    expect(() => checkAnswer("В соляре стеллиум Марса и Юпитера.", bare)).toThrow(UnverifiedAnswer);
+    expect(() => checkAnswer("Стеллиум Марса и Юпитера.", facts)).toThrow(UnverifiedAnswer);
+    expect(() => checkAnswer("В натале стеллиум Солнца, Меркурия и Венеры.", facts)).not.toThrow();
+    expect(() => checkAnswer("В натале Солнце в Скорпионе, стеллиум Марса, Сатурна и Урана.", {
+      ...facts,
+      natal: {
+        ...facts.natal!,
+        planets: facts.natal!.planets.map((item) =>
+          ["Марс", "Сатурн", "Уран"].includes(item.planet) ? { ...item, sign: "Козерог", house: 9 } : item,
+        ),
+      },
+    })).not.toThrow();
+    expect(() => checkAnswer("Стеллиум Меркурия, Венеры и Сатурна.", {
+      ...facts,
+      solar: {
+        ...facts.solar!,
+        aspectPatterns: [],
+        planets: facts.solar!.planets.map((item) =>
+          ["Меркурий", "Венера", "Сатурн"].includes(item.planet) ? { ...item, house: 10 } : item,
+        ),
+      },
+    })).not.toThrow();
+    expect(() => checkAnswer("Во второй половине года выше вероятность знакомств.", facts)).toThrow(UnverifiedAnswer);
+    expect(() => checkAnswer("Если хочешь, могу посмотреть точные транзиты года.", facts)).toThrow(UnverifiedAnswer);
+    expect(() => checkAnswer("Конкретные даты — это транзиты, которые ты можешь смотреть отдельно.", facts)).toThrow(UnverifiedAnswer);
+    expect(() => checkAnswer("Марс и Юпитер в соединении.", facts)).not.toThrow();
+  });
 });

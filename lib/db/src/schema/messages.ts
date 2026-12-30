@@ -6,6 +6,16 @@ import { conversations } from "./conversations";
 
 // Optional for conversations created before scoped calculations.
 export type SolarPlace = { label: string; lat: number; lng: number; provisional?: boolean; hint?: string };
+export type SolarHeader = {
+  year: number;
+  place: string;
+  periodFrom: string;
+  periodTo: string;
+  returnTime: string;
+  provisional?: boolean;
+  recalculated?: boolean;
+  calculation: { utc: string; untilUtc: string; timezone: string };
+};
 export type SolarPeriodChoice = {
   year: number;
   label: string;
@@ -30,6 +40,7 @@ export type SolarCard = {
 };
 export type ChatContext = {
   solarPlace?: SolarPlace;
+  solarHeader?: SolarHeader;
   solarCard?: SolarCard;
   requestId: string;
   subject: string;

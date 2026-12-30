@@ -1,6 +1,6 @@
 import { birthdayConflict } from "../../lib/birthday.js";
 import { randomUUID } from "node:crypto";
-import type { SolarCard, SolarPlace } from "@workspace/db";
+import type { ChatContext, SolarCard, SolarPlace } from "@workspace/db";
 import { applyPlace, cityQuestion, confirmPlace, homePlace, parsePlace, rememberedPlaces, textPlace, unknownLabel } from "../../lib/solar-place.js";
 import { checkAnswer, UnverifiedAnswer, type Evidence } from "../../lib/answer-check.js";
 import { scopedHistory, dialogue, contextText, personalMemory, requestContext } from "../../lib/chat-context.js";
@@ -229,7 +229,7 @@ router.post("/conversations", async (req, res) => {
 
 function publicMessage({ chatContext, ...message }: typeof messages.$inferSelect) {
   return { ...message, status: chatContext?.status, subject: chatContext?.subject, requestId: chatContext?.requestId,
-    solarCard: chatContext?.solarCard };
+    solarCard: chatContext?.solarCard, solarHeader: chatContext?.solarHeader };
 }
 
 function visibleMessages(rows: (typeof messages.$inferSelect)[]) {
@@ -600,7 +600,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
   }
   let forecast: ForecastAnchor | undefined;
   let solarPlace: SolarPlace | undefined;
-  let solarHeader = "";
+  let solarView: ChatContext["solarHeader"];
   let moved = false;
   if (plan.isSolar) {
     const periods = solarWindows(selected.birthDate);
@@ -673,7 +673,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
     const old = active?.solarPlace ?? previousPlace;
     moved = !!old && (old.lat !== solarPlace.lat || old.lng !== solarPlace.lng);
     try {
-      solarHeader = applyPlace(forecast, solarPlace);
+      solarView = applyPlace(forecast, solarPlace, !!(plan.retry || moved));
     } catch {
       throw new CalculationUnavailable("Для выбранного города не удалось проверить дома соляра. Уточни место расчёта.");
     }
@@ -718,6 +718,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
   const ctx = requestContext(requestId, subject, nextExtended,
     [versionFields(userProfile), versionFields(contactProfile)], plan.method, forecast);
   if (solarPlace) ctx.solarPlace = solarPlace;
+  if (solarView) ctx.solarHeader = solarView;
   if (plan.isSolar && (plan.retry || moved)) ctx.solarCorrection = true;
   const reset = contactSwitched || plan.retry || moved || (active && (ctx.profileVersion !== active.profileVersion ||
     ctx.method !== active.method || ctx.year !== active.year));
@@ -740,12 +741,12 @@ router.post("/conversations/:id/messages", async (req, res) => {
   );
 
   const methodRequired = ({ arc: "солнечная дуга", progressions: "прогрессии", synastry: "синастрия" } as Record<string, string>)[plan.method];
-  const systemPrompt = buildSystemPrompt(
+  let systemPrompt = buildSystemPrompt(
     userProfile, contactProfile,
     contactProfile || ctx.solarCorrection ? [] : userMemories.map(m => ({ content: personalMemory(m.content) })).filter(m => m.content),
     nextExtended, usedSignals, lastHookTopic, hookAffirmation, isShortContinuation,
     topicAccompaniment, forecast, [normalizedContent, methodRequired].join(" "), evidence,
-  ) + `\nМетод: ${ctx.method}. Предыдущие интерпретации и память нужны для понимания разговора. Источник положений — только свежие расчёты. Не повторяй даты периода, сервер выводит их отдельно.${plan.limited ? " Объясни только доступную часть без дат и помесячных выводов." : ""}`;
+  ) + `\nМетод: ${ctx.method}. Предыдущие интерпретации и память нужны для понимания разговора. Источник положений — только свежие расчёты. Не повторяй даты периода, город и время возвращения: их показывает интерфейс.${plan.limited ? " Пользователь запросил недоступную часть. Коротко скажи, что именно из его запроса сейчас нельзя посчитать, и разбери только доступное без дат и помесячных выводов." : ""}${plan.isSolar ? "\nПравила соляра: стеллиум — три и более планеты в одном знаке или в одном доме; две планеты рядом — соединение. Не дели год на половины, сезоны, благоприятные и сложные периоды. Не называй повышенную вероятность событий без расчётной опоры. Не предлагай календарь событий, лунар и точные даты транзитов года и не пиши, что их можно посмотреть отдельно, если пользователь сам об этом не спросил. Не упоминай недоступные методы без такого запроса. Не повторяй одну мысль в нескольких разделах и не заканчивай пересказом уже сказанного. Свяжи темы соляра с натальной картой: управитель ASC, ключевые дома и повтор темы в натале. Пиши плотно: один вывод, затем опора из карты." : ""}`;
   // Keep the user's request, but never reintroduce superseded interpretations on follow-ups.
   const boundary = ctx.solarCorrection ? history.length :
     history.reduce((last, m, i) => m.role === "user" && m.chatContext?.solarCorrection ? i : last, -1);
@@ -827,15 +828,11 @@ router.post("/conversations/:id/messages", async (req, res) => {
     };
 
     let fullResponse = "";
-    const formatMoment = (date: Date) => date.toLocaleString("ru-RU", { timeZone: "UTC" });
-    const unknownTimePreface = forecast?.solar
-      ? `${ctx.solarCorrection ? "Соляр пересчитан" : "Соляр"} · ${solarHeader}Период UTC от ${formatMoment(forecast.asOf)} до ${formatMoment(new Date(forecast.until!))}. Транзиты приведены на начало периода.\n\n`
-      : !contactProfile && userProfile?.birthTimeUnknown
+    const unknownTimePreface = !forecast?.solar && !contactProfile && userProfile?.birthTimeUnknown
       ? "Важно: время рождения неизвестно, поэтому дома, асцендент и точные тайминги я не называю как установленные факты.\n\n"
       : "";
 
     // Keep heartbeat alive. Only validated, committed output may leave the server.
-    const limitation = plan.limited ? "Доступен только рассчитанный разбор без календаря событий, лунара и точных дат транзитов.\n\n" : "";
 
     const started = performance.now();
     const metrics = {
@@ -920,15 +917,28 @@ router.post("/conversations/:id/messages", async (req, res) => {
       } finally {
         metrics.generationMs = Math.round(performance.now() - started);
         clearTimeout(deadline);
-        clearInterval(heartbeat);
       }
       const checking = performance.now();
       try {
-        checkAnswer(fullResponse, evidence);
+        try {
+          checkAnswer(fullResponse, evidence);
+        } catch (err) {
+          if (!(err instanceof UnverifiedAnswer) || aiAttempt >= 1) throw err;
+          aiAttempt++;
+          logger.warn({ calculationId: ctx.calculationId, rejectionReason: err.reason }, "Retrying unverified answer");
+          fullResponse = "";
+          systemPrompt += "\nПредыдущий черновик не прошёл сверку с расчётом. Перепиши ответ целиком и опирайся только на переданные положения, дома, аспекты и фигуры. Стеллиум называй только если три и более планеты стоят в одном знаке или в одном доме.";
+          await Promise.race([generate(), new Promise<never>((_, reject) => {
+            provider.signal.addEventListener("abort", () => reject(new Error("Incomplete generation")), { once: true });
+            deadline = setTimeout(() => provider.abort(), 10 * 60_000);
+          })]);
+          checkAnswer(fullResponse, evidence);
+        }
       } finally {
         metrics.validationMs = Math.round(performance.now() - checking);
+        clearTimeout(deadline);
       }
-      fullResponse = unknownTimePreface + limitation + fullResponse;
+      fullResponse = unknownTimePreface + fullResponse;
       const safetyNotes = safetyNotesForAnswer(normalizedContent, fullResponse);
       if (safetyNotes) {
         fullResponse += safetyNotes;
@@ -966,7 +976,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
         extractAndSaveMemories(sessionId, normalizedContent).catch(() => {});
       }
 
-      safeWrite(`data: ${JSON.stringify({ content: fullResponse })}\n\n`);
+      safeWrite(`data: ${JSON.stringify({ content: fullResponse, solarHeader: ctx.solarHeader })}\n\n`);
       safeWrite(`data: ${JSON.stringify({ done: true })}\n\n`);
       if (!res.writableEnded) res.end();
     } catch (err) {
@@ -1588,7 +1598,7 @@ ${contactAstroSection ? `\n${contactAstroSection}\n` : ""}`
 
   const todayStr = new Date().toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
   const forecastNote = forecast && !forecast.snapshotOnly
-    ? `\nСоляр ${forecast.year} для ${contact ? "контакта" : "пользователя"}. Транзиты только на ${forecast.asOf.toISOString()}. Нет календаря на весь год. Не переноси факты на другие месяцы.\n`
+    ? `\nСоляр ${forecast.year} для ${contact ? "контакта" : "пользователя"}. Транзиты только на момент возвращения. Календаря на весь год нет: не строй помесячный прогноз и не обещай его. Не переноси факты снимка на другие месяцы.\n`
     : "\nСоляр не запрашивался и не рассчитан. Не указывай его показатели.\n";
 
   return `Используй только вычисленные разделы активного профиля. Не объявляй пересчёт от своего имени. Не указывай точные даты аспектов, лунары и календарные периоды ретроградности. Отметка точности в транзитах означает только орбис до 1° на момент снимка.\nТы — АстроБот. Персональный астролог этого приложения. Говоришь от первого лица, как живой человек — не как система и не как справочник. Твоё имя знает пользователь, представляться каждый раз не нужно.

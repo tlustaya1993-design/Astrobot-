@@ -1,6 +1,6 @@
 import { it, expect } from "vitest";
 import { forecastRequest, solarPeriod } from "../forecast.js";
-import { applyPlace, cityQuestion, confirmPlace, homePlace, localReturn, parsePlace, rememberedPlaces, textPlace } from "../solar-place.js";
+import { applyPlace, cityQuestion, confirmPlace, homePlace, localReturn, parsePlace, placeCaption, rememberedPlaces, textPlace } from "../solar-place.js";
 
 const birth = { birthDate:"1993-11-16", birthTime:"12:00", birthLat:51.48, birthLng:0 };
 const period = () => solarPeriod(birth, forecastRequest("Соляр 2027"));
@@ -20,9 +20,13 @@ it("keeps the instant and geocentric positions but recomputes houses, ASC and MC
   expect(anchor.chart!.ascendantDegree).toBe(Math.floor(anchor.chart!.houses![0] % 30));
   expect(anchor.chart!.midheavenDegree).toBe(Math.floor(anchor.chart!.houses![9] % 30));
   expect(anchor.solar).toContain("Аспекты соляра");
-  expect(header).toContain("17.11.2027, 03:04 (Asia/Tokyo)");
+  expect(anchor.solar).toContain("Управитель ASC соляра");
+  expect(header).toMatchObject({ year: 2027, place: "Токио, Япония", returnTime: "03:04" });
+  expect(header.periodFrom).toBe("2027-11-17");
+  expect(header.calculation.timezone).toBe("Asia/Tokyo");
   expect(anchor.solar).toContain("Токио");
   expect(anchor.solar).not.toContain("для места рождения");
+  expect(anchor.solar).not.toContain("Asia/Tokyo");
 });
 
 it("confirms another calendar date only for the actual location", () => {
@@ -32,7 +36,9 @@ it("confirms another calendar date only for the actual location", () => {
   expect(confirmPlace(a,london,birth.birthDate)).toBeUndefined();
   expect(confirmPlace(a,tokyo,birth.birthDate)).toBe(stamp);
   expect(confirmPlace(a,tokyo,birth.birthDate,{deliveryId:"demo",original:"",birth:london,candidate:tokyo,confirmDate:stamp})).toBeUndefined();
-  expect(applyPlace(a,{...london,provisional:true})).toContain("условны");
+  expect(applyPlace(a,{...london,provisional:true}).provisional).toBe(true);
+  expect(a.solar).toContain("условны");
+  expect(placeCaption(london)).toBe("Лондон, Великобритания");
 });
 
 it("uses the requested year and subject in past, future and neutral prompts", () => {
