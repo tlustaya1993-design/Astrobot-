@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "@workspace/db";
-import { checkAnswer, keepVerifiedAnswer, UnverifiedAnswer } from "../answer-check.js";
+import { checkAnswer, keepVerifiedAnswer, repairShortStellium, UnverifiedAnswer } from "../answer-check.js";
 import { contextText, dialogue, personalMemory, scopedHistory } from "../chat-context.js";
 import { forecastRequest, solarPeriod } from "../forecast.js";
 import { calcNatalChart } from "../astrology.js";
@@ -173,9 +173,16 @@ describe("output is verified independently of input", () => {
     };
     expect(() => checkAnswer("В соляре нет стеллиума.", noCluster)).not.toThrow();
     expect(() => checkAnswer("Это не стеллиум: Марс и Юпитер рядом.", noCluster)).not.toThrow();
+    expect(repairShortStellium("В соляре стеллиум Марса и Юпитера.", facts)).toBe("В соляре соединение Марса и Юпитера.");
     expect(keepVerifiedAnswer(
       "В соляре стеллиум Марса и Юпитера. Год про смену формата работы, денег и опоры, без выдуманных положений.",
       facts,
     )).toBe("Год про смену формата работы, денег и опоры, без выдуманных положений.");
+  });
+  it("rejects swapped solar nodes and accepts the calculated places", () => {
+    const north = facts.solar!.planets.find((item) => item.planet === "Северный Узел")!;
+    const south = facts.solar!.planets.find((item) => item.planet === "Южный Узел")!;
+    expect(() => checkAnswer(`Северный Узел: ${north.sign}, ${north.house} дом. Южный Узел: ${south.sign}, ${south.house} дом.`, facts)).not.toThrow();
+    expect(() => checkAnswer(`Северный Узел: ${south.sign}, ${south.house} дом. Южный Узел: ${north.sign}, ${north.house} дом.`, facts)).toThrow(UnverifiedAnswer);
   });
 });
