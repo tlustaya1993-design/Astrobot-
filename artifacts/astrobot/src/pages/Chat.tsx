@@ -1,5 +1,6 @@
 import { awaitingDelivery, settleRestoredRequest, type Delivery } from "@/lib/chat-request";
 import { SolarCityCard, type CityPrompt, type SolarPlace } from "@/components/SolarCityCard";
+import { SolarReadingHeader, type SolarHeader } from "@/components/chat/SolarReadingHeader";
 import React, { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { useRoute, useLocation } from 'wouter';
 import { Send, Sparkles, ChevronLeft, Copy, RotateCcw, MessageSquare, User, BookOpen } from 'lucide-react';
@@ -1793,7 +1794,7 @@ export default function Chat() {
                   </div>
                 ) : null;
               }
-              const delivery = msg as Delivery;
+              const delivery = msg as Delivery & { solarHeader?: SolarHeader };
               const isErrMsg = msg.role === 'assistant' && !!msg.content?.trim() && isErrorMessage(msg.content);
               const precedingUserMsg = isErrMsg
                 ? displayMessages.slice(0, idx).reverse().find(m => m.role === 'user') ?? null
@@ -1859,7 +1860,9 @@ export default function Chat() {
                       : { fontSize: '16px', lineHeight: 1.65, fontWeight: 400 }}
                   >
                     {msg.role !== 'user' ? (
-                      msg.content?.trim() ? (
+                      <>
+                      {delivery.solarHeader && <SolarReadingHeader header={delivery.solarHeader} />}
+                      {msg.content?.trim() ? (
                         <AstroMarkdown
                           content={msg.content}
                           isStreaming={isStreamingMsg}
@@ -1874,7 +1877,8 @@ export default function Chat() {
                           <svg className="w-1.5 h-1.5 text-primary typing-dot" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" /></svg>
                           <svg className="w-1.5 h-1.5 text-primary typing-dot" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" /></svg>
                         </div>
-                      )
+                      )}
+                      </>
                     ) : (
                       <p className="whitespace-pre-wrap">{msg.content}</p>
                     )}

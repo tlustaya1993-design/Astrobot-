@@ -552,9 +552,11 @@ function detectAspectPatterns(planets: PlanetPosition[], aspects: Aspect[]): Asp
   const patterns: AspectPattern[] = [];
   const n = planets.length;
 
-  // Stellium: 3+ planets within same sign (or 10°)
+  // Stellium: 3+ of the ten planets in the same sign. Nodes, Chiron and Lilith do not complete a stellium.
+  const bodies = planets.filter((p) =>
+    !["Хирон", "Лилит", "Северный Узел", "Южный Узел"].includes(p.planet));
   const bySig = new Map<string, Planet[]>();
-  for (const p of planets) {
+  for (const p of bodies) {
     const k = p.sign;
     if (!bySig.has(k)) bySig.set(k, []);
     bySig.get(k)!.push(p.planet);
@@ -1301,6 +1303,25 @@ export function formatSolarReturnForPrompt(sr: SolarReturn): string {
       lines.push(`  ★ ${pat.type}: ${pat.planets.join(", ")}`);
     }
   }
+  if (sr.chart.houses && Object.keys(sr.chart.houseRulers).length > 0) {
+    const place = (name?: Planet) => {
+      const body = sr.chart.planets.find((p) => p.planet === name);
+      return body ? `${body.sign} ${body.degree}°, ${body.house} дом` : "положение не рассчитано";
+    };
+    const ascRuler = sr.chart.houseRulers[1];
+    lines.push(`\nУправитель ASC соляра: ${ascRuler} — ${place(ascRuler)}`);
+    lines.push(`Управители ключевых домов:`);
+    for (const house of [1, 4, 7, 10]) {
+      const ruler = sr.chart.houseRulers[house];
+      lines.push(`  ${house} дом → ${ruler}: ${place(ruler)}`);
+    }
+    lines.push(`\nКуспиды домов соляра (знак куспида → управитель):`);
+    for (let h = 0; h < 12; h++) {
+      const cusp = sr.chart.houses[h];
+      lines.push(`  H${h + 1}: ${longitudeToSign(cusp)} ${longitudeToDeg(cusp)}° → ${sr.chart.houseRulers[h + 1]}`);
+    }
+  }
+  lines.push(`\nСтеллиум — только три и более планеты. Две планеты рядом — соединение, даже если рядом узел, Хирон или Лилит.`);
   return lines.join("\n");
 }
 

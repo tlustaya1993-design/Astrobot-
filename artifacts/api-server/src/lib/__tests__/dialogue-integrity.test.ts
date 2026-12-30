@@ -122,4 +122,18 @@ describe("output is verified independently of input", () => {
       checkAnswer("Нужно тебе (6-й дом, Марс) и общее пространство (12-й дом, Луна).", facts),
     ).not.toThrow();
   });
+  it("rejects a two-planet stellium, unsupported timing and unavailable offers", () => {
+    const bare = {
+      ...facts,
+      solar: { ...facts.solar!, aspectPatterns: [] },
+      natal: { ...facts.natal!, aspectPatterns: [] },
+    };
+    expect(() => checkAnswer("В соляре стеллиум Марса и Юпитера.", bare)).toThrow(UnverifiedAnswer);
+    expect(() => checkAnswer("Стеллиум Марса и Юпитера.", facts)).toThrow(UnverifiedAnswer);
+    expect(() => checkAnswer("В натале стеллиум Солнца, Меркурия и Венеры.", facts)).not.toThrow();
+    expect(() => checkAnswer("Во второй половине года выше вероятность знакомств.", facts)).toThrow(UnverifiedAnswer);
+    expect(() => checkAnswer("Если хочешь, могу посмотреть точные транзиты года.", facts)).toThrow(UnverifiedAnswer);
+    expect(() => checkAnswer("Конкретные даты — это транзиты, которые ты можешь смотреть отдельно.", facts)).toThrow(UnverifiedAnswer);
+    expect(() => checkAnswer("Марс и Юпитер в соединении.", facts)).not.toThrow();
+  });
 });

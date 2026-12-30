@@ -329,6 +329,7 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
       }
       const decoder = new TextDecoder();
       let assistantMsg = "";
+      let solarHeader: unknown;
       let streamError: string | null = null;
       let sseBuffer = "";
 
@@ -361,6 +362,7 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
             if (!dataStr || dataStr === "[DONE]") continue;
             try {
               const data = JSON.parse(dataStr);
+              if (data.solarHeader) solarHeader = data.solarHeader;
               if (data.content) {
                 pendingContent += data.content;
                 if (shouldFlushNow(pendingContent)) {
@@ -394,6 +396,11 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
       }
       flushPending();
       commitMsg(assistantMsg);
+      if (solarHeader) {
+        setLocalMessages((prev) =>
+          prev.map((m) => (m.id === streamingAssistantId ? { ...m, solarHeader } : m)),
+        );
+      }
 
       if (streamError) {
         delivery.finish();

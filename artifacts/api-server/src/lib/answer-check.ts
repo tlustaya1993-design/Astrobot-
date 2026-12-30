@@ -112,6 +112,31 @@ export function checkAnswer(text: string, facts: Evidence) {
     checkPeriod(line, facts.period);
     if (/лунар|лунное возвращение/i.test(line) && /\d|знак|дом[аеу]? |асцендент/i.test(line))
       throw new UnverifiedAnswer("lunar");
+    if (facts.period && /половин\S*\s+года|благоприятн\S*\s+период|сложн\S*\s+период|помесячн|по месяцам/i.test(line))
+      throw new UnverifiedAnswer("solar_timing");
+    if (
+      facts.period &&
+      /(?:могу|давай|предлагаю|хочешь|можешь|можно).{0,48}(?:точн\S*\s+транзит|календар\S*\s+событ|лунар|транзит\S*.{0,24}отдельн)|точн\S*\s+транзит\S*\s+года|транзит\S*.{0,40}(?:можешь|можно)\s+смотр/i.test(line)
+    )
+      throw new UnverifiedAnswer("unavailable_offer");
+    if (/стеллиум/i.test(line)) {
+      const charts = /натал/i.test(line)
+        ? [facts.natal]
+        : /соляр/i.test(line)
+          ? [facts.solar]
+          : [facts.solar, facts.natal];
+      const groups = charts.flatMap((chart) =>
+        chart?.aspectPatterns.filter((pattern) => pattern.type === "Стеллиум").map((pattern) => pattern.planets) ?? [],
+      );
+      const named = [...new Set([...line.matchAll(planet)].map((match) => match[1].toLowerCase()))];
+      if (named.length > 0 && named.length < 3) throw new UnverifiedAnswer("stellium");
+      if (named.length >= 3) {
+        const matched = groups.some((group) =>
+          named.every((stem) => group.some((name) => name.toLowerCase().startsWith(stem))),
+        );
+        if (!matched) throw new UnverifiedAnswer("stellium");
+      } else if (groups.length === 0) throw new UnverifiedAnswer("stellium");
+    }
     if (
       /транзит|аспект|оппозиц|трин|секстил|квадрат|соединени|ретроград|ингресси/i.test(line) &&
       [...line.matchAll(/\d{1,2}[./]\d{1,2}|\d{4}-\d\d-|\d{1,2}\s+(?:янв|фев|мар|апр|мая|июн|июл|авг|сен|окт|ноя|дек)/gi)].some(
