@@ -997,7 +997,7 @@ export default function Chat() {
   const pendingCity = conversation?.messages.at(-1) as (Delivery & { solarCard?: CityPrompt }) | undefined;
   const cityCard = pendingCity?.subject === (selectedContactId == null ? "subject:self" : "subject:contact:" + selectedContactId)
     ? pendingCity.solarCard : undefined;
-  const solarCardKey = cityCard ? `${cityCard.deliveryId}:${cityCard.step ?? "city"}:${cityCard.confirmDate ?? ""}` : "";
+  const solarCardKey = cityCard ? `${cityCard.deliveryId}:${cityCard.selectedYear ?? ""}:${cityCard.step ?? "city"}:${cityCard.confirmDate ?? ""}` : "";
   const scrolledSolarCard = useRef("");
   useLayoutEffect(() => {
     if (!solarCardKey || scrolledSolarCard.current === solarCardKey) return;
@@ -1072,7 +1072,7 @@ export default function Chat() {
     sending.current = true;
     try {
       await sendMessage(cityCard.original, selectedContactId, contactExtendedMode, conversationId,
-        { deliveryId: cityCard.deliveryId, place });
+        { deliveryId: cityCard.deliveryId, place, year: cityCard.selectedYear });
     } finally { sending.current = false; }
   };
   const choosePeriod = async (year: number) => {
@@ -1135,7 +1135,7 @@ export default function Chat() {
     try {
       const resume = cityCard && !leavesSolarPlace(text) ? cityCard : undefined;
       const newConvId = await sendMessage(resume?.original ?? text, selectedContactId, contactExtendedMode, conversationId,
-        resume ? { deliveryId: resume.deliveryId, answer: text } : undefined);
+        resume ? { deliveryId: resume.deliveryId, answer: text, year: resume.selectedYear } : undefined);
       if (newConvId && review) {
         try { localStorage.setItem(review, String(newConvId)); } catch { /* chat history is still available */ }
       }

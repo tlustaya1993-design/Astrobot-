@@ -194,15 +194,26 @@ function dotDate(iso: string) {
   return `${day}.${month}.${year}`;
 }
 
+function monthYear(iso: string) {
+  const [year, month] = iso.split("-");
+  return `${month}.${year}`;
+}
+
 export function solarWindows(birthDate: string, now = new Date()) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(birthDate) || !Number.isFinite(+now)) return [];
   const today = now.toISOString().slice(0, 10);
   let start = now.getUTCFullYear();
   if (today < anniversary(birthDate, start)) start -= 1;
-  return [start, start + 1].map((year) => ({
-    year,
-    label: `${dotDate(anniversary(birthDate, year))} — ${dotDate(anniversary(birthDate, year + 1))}`,
-  }));
+  return [start, start + 1].map((year, index) => {
+    const from = anniversary(birthDate, year);
+    const to = anniversary(birthDate, year + 1);
+    return {
+      year,
+      label: `${dotDate(from)} — ${dotDate(to)}`,
+      range: `${monthYear(from)} — ${monthYear(to)}`,
+      title: index === 0 ? "Текущий" : "Следующий",
+    };
+  });
 }
 
 export function solarPeriod(

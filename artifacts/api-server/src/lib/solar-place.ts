@@ -57,13 +57,32 @@ export function rememberedPlaces(memories: { content: string }[], previous?: Sol
 }
 
 export function periodQuestion() {
-  return "Какой период соляра разобрать?";
+  return "Какой соляр смотрим?";
 }
 
-export function cityQuestion(_year?: number, _future?: boolean, _gender?: string | null, contact?: string) {
-  return contact
-    ? "В каком городе встречать соляр контакта «" + contact + "»?"
-    : "В каком городе встречать этот соляр?";
+function genderKind(gender?: string | null) {
+  const value = (gender ?? "").trim().toLowerCase();
+  if (!value) return "unknown";
+  if (/(female|woman|girl|жен|девуш)/.test(value) || value === "f") return "female";
+  if (/(^male$|^man$|^boy$|муж|парен)/.test(value) || value === "m") return "male";
+  return "unknown";
+}
+
+export function cityQuestion(_year?: number, future?: boolean, gender?: string | null, contact?: string) {
+  if (contact) return "В каком городе встречать соляр контакта «" + contact + "»?";
+  const kind = genderKind(gender);
+  if (future) {
+    return kind === "unknown"
+      ? "Где ты планируешь встретить этот соляр?"
+      : "В каком городе планируешь встретить этот соляр?";
+  }
+  if (kind === "female") return "В каком городе ты встретила этот соляр?";
+  if (kind === "male") return "В каком городе ты встретил этот соляр?";
+  return "Где ты встречал(а) этот соляр?";
+}
+
+export function unknownLabel(future?: boolean) {
+  return future ? "Пока не знаю" : "Не помню";
 }
 
 export function localReturn(anchor: ForecastAnchor, place: SolarPlace) {
