@@ -19,6 +19,9 @@ import { readTetiaEntry } from '@/lib/tetia-entry';
 import { useChatStream } from '@/hooks/use-chat-stream';
 import AstroMarkdown from '@/components/chat/AstroMarkdown';
 import PeoplePanel from '@/components/chat/PeoplePanel';
+import YearReadingBanner from '@/components/chat/YearReadingBanner';
+import YearReadingDecor from '@/components/chat/YearReadingDecor';
+import '@/components/chat/year-reading-2027.css';
 import ContactAnalysisModeScreen from '@/components/chat/ContactAnalysisModeScreen';
 import ContactHeaderModeSwitch from '@/components/chat/ContactHeaderModeSwitch';
 import ChatQuickPromptSlider from '@/components/chat/ChatQuickPromptSlider';
@@ -702,6 +705,7 @@ export default function Chat() {
     (tetiaEntry.conversationId === conversationId ||
       (skipIntroPopups && conversation?.title === '2027'));
   const openReadingAtTop = isYearReading && displayMessages.length === 1;
+  const yearReadingScreen = isYearReading && !feedOpen;
 
   useLayoutEffect(() => {
     if (!conversationId || isLoading || !displayMessages.length) return;
@@ -1446,10 +1450,11 @@ export default function Chat() {
     <>
       <AppLayout immersive>
         <div
-          className="chat-scene min-h-0 min-w-0 flex-1 overflow-x-hidden"
+          className={`chat-scene min-h-0 min-w-0 flex-1 overflow-x-hidden${yearReadingScreen ? ' chat-scene--year-2027' : ''}`}
           onTouchStart={handleTouchStart}
           onTouchEnd={handleTouchEnd}
         >
+          {yearReadingScreen && <YearReadingDecor scrollRef={messagesScrollRef} />}
           {/* Header */}
           <header className="sticky top-0 z-40 flex min-h-[44px] items-center gap-2 bg-transparent px-3 py-1.5">
             {feedOpen ? (
@@ -1527,7 +1532,7 @@ export default function Chat() {
                     <div className="w-full h-full rounded-full bg-background flex items-center justify-center overflow-hidden relative">
                       <Sparkles className="w-3.5 h-3.5 text-primary/70 absolute" />
                       <img
-                        src={`${import.meta.env.BASE_URL}images/avatar-bot.png`}
+                        src={`${import.meta.env.BASE_URL}images/${yearReadingScreen ? 'welcome-astrobot.png' : 'avatar-bot.png'}`}
                         alt="AstroBot"
                         className="w-full h-full rounded-full object-cover relative z-10"
                         onError={(e) => { e.currentTarget.style.display = 'none'; }}
@@ -1801,7 +1806,7 @@ export default function Chat() {
                     className={`min-w-0 w-fit max-w-full ${
                       msg.role === 'user'
                         ? 'chat-bubble-user rounded-[20px] rounded-br-md px-3.5 py-2.5 break-words overflow-x-hidden'
-                        : 'chat-bubble-bot rounded-[20px] rounded-bl-md px-4 py-3 break-words overflow-x-hidden [&_pre]:max-w-full [&_pre]:overflow-x-auto streaming-message-content'
+                        : `chat-bubble-bot rounded-[20px] rounded-bl-md px-4 py-3 break-words overflow-x-hidden [&_pre]:max-w-full [&_pre]:overflow-x-auto streaming-message-content${idx === 0 && isYearReading ? ' year-2027-answer' : ''}`
                     }`}
                     style={msg.role === 'user'
                       ? { fontSize: '15.5px', lineHeight: 1.5, fontWeight: 500 }
@@ -1809,27 +1814,12 @@ export default function Chat() {
                   >
                     {idx === 0 && isYearReading && (
                       <header className="mb-4">
-                        <div
-                          className="relative -mx-4 -mt-3 mb-4 flex items-center justify-center overflow-hidden px-2 py-2 text-center text-white"
-                          style={{ background: 'radial-gradient(ellipse at bottom, #236359, #10243d 85%)' }}
-                        >
-                          <span aria-hidden className="absolute left-3 top-2 text-xl text-white/70">❄</span>
-                          <span aria-hidden className="absolute bottom-3 right-3 text-white/70">❄</span>
-                          <img
-                            src={`${import.meta.env.BASE_URL}images/mascot/new-year.png`}
-                            width={1292} height={1218}
-                            className="relative h-auto w-[48%] max-w-44"
-                            alt="Астробот в новогодней шапке с бенгальским огнём"
-                          />
-                          <h2 className="px-1 text-sm font-medium tracking-wide">
-                            <span aria-hidden className="block text-amber-200">✧　✦　✧</span>
-                            Твой прогноз на
-                            <span className="block font-serif text-4xl tracking-widest text-amber-100">2027</span>
-                          </h2>
-                        </div>
+                        <YearReadingBanner />
+                        <div className="year-2027-copy">
                         <p>Привет! Меня зовут Астробот, я — твой астрологический подельник 😉</p>
                         <p className="mt-3">Тётя попросила меня посмотреть твой 2027 год. Я посмотрел, вышло круто! Прочитай и задавай мне вопросы.</p>
                         <p className="mt-3">У тебя есть {Number((me as { freeLimit?: number } | undefined)?.freeLimit) === 5 ? '5 бесплатных запросов' : '3 бесплатных запроса'}, которые ты можешь использовать, чтобы влюбиться в меня. Потому что я в тебя уже! 🥰</p>
+                        </div>
                       </header>
                     )}
                     {msg.role !== 'user' ? (

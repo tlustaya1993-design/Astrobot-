@@ -7,6 +7,7 @@ import NotFound from "@/pages/not-found";
 import Home from "@/pages/Home";
 import Onboarding from "@/pages/Onboarding";
 import Chat from "@/pages/Chat";
+import YearReadingPreview from "@/pages/YearReadingPreview";
 import History from "@/pages/History";
 import ProfilePage from "@/pages/ProfilePage";
 import AuthCallback from "@/pages/AuthCallback";
@@ -75,6 +76,7 @@ function Router() {
       <Route path="/" component={Home} />
       <Route path="/onboarding" component={Onboarding} />
       <Route path="/chat/:id?" component={Chat} />
+      {import.meta.env.DEV ? <Route path="/preview/year-2027" component={YearReadingPreview} /> : null}
       <Route path="/profile" component={ProfilePage} />
       <Route path="/support" component={SupportPage} />
       <Route path="/offer" component={OfferDocument} />

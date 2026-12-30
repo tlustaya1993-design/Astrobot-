@@ -1,0 +1,187 @@
+/* Scoped to the personal 2027 reading. Global tokens stay unchanged. */
+
+.chat-scene--year-2027 {
+  background-color: #1d142d;
+  color: #f4f0f7;
+  overflow-x: hidden;
+}
+
+.chat-scene--year-2027::before {
+  mask-image: linear-gradient(transparent var(--year-decor-height, 0px), black calc(var(--year-decor-height, 0px) + 5rem));
+  background:
+    radial-gradient(ellipse 78% 42% at 50% 8%, rgba(112, 72, 168, 0.34), transparent 62%),
+    radial-gradient(ellipse 54% 36% at 12% 38%, rgba(72, 42, 118, 0.28), transparent 70%),
+    radial-gradient(ellipse 48% 32% at 92% 64%, rgba(64, 36, 104, 0.22), transparent 72%),
+    linear-gradient(180deg, #241937 0%, #1d142d 46%, #110e1b 100%);
+}
+
+.chat-scene--year-2027 > .year-2027-decor {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 0;
+  width: 100%;
+  height: var(--year-decor-height, 0px);
+  overflow: hidden;
+  pointer-events: none;
+  background-size: cover;
+  background-position: top center;
+  background-repeat: no-repeat;
+}
+
+.chat-scene--year-2027 > .year-2027-decor::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 48%;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(29, 20, 45, 0), #1d142d 88%);
+}
+
+.chat-scene--year-2027 > header {
+  background: transparent;
+}
+
+.chat-scene--year-2027 > header h2,
+.chat-scene--year-2027 .year-2027-copy,
+.chat-scene--year-2027 .chat-bubble-bot {
+  color: #f4f0f7;
+}
+
+.chat-scene--year-2027 .text-muted-foreground,
+.chat-scene--year-2027 .chat-day-rule {
+  color: #b7a8c9;
+}
+
+.chat-scene--year-2027 .chat-day-rule::before,
+.chat-scene--year-2027 .chat-day-rule::after {
+  background: linear-gradient(90deg, transparent, rgba(216, 182, 106, 0.34), transparent);
+}
+
+.chat-scene--year-2027 .chat-bubble-bot {
+  width: 100%;
+  background: rgba(29, 20, 45, 0.62);
+  border: 0;
+  box-shadow: 0 16px 40px rgba(8, 4, 18, 0.16);
+  backdrop-filter: blur(10px);
+}
+
+.chat-scene--year-2027 .year-2027-answer {
+  position: relative;
+  overflow: hidden;
+}
+
+.chat-scene--year-2027 .year-2027-answer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  border-radius: inherit;
+  box-shadow: inset 0 0 18px 8px rgba(29, 20, 45, 0.55);
+}
+
+.chat-scene--year-2027 .year-2027-answer .astro-md {
+  width: 100%;
+}
+
+.year-2027-banner {
+  position: relative;
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+  min-height: 168px;
+  margin: -12px -16px 16px;
+  padding: 12px 14px 0 4px;
+  overflow: hidden;
+  background-color: #1a1230;
+  background-size: cover;
+  background-position: center bottom;
+  background-repeat: no-repeat;
+}
+
+.year-2027-banner img {
+  position: relative;
+  z-index: 1;
+  width: min(46%, 156px);
+  height: auto;
+  flex: 0 0 auto;
+  object-fit: contain;
+  object-position: bottom center;
+  filter: drop-shadow(0 8px 16px rgba(8, 4, 16, 0.35));
+}
+
+.year-2027-banner h2 {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0 0 28px;
+  align-self: center;
+  text-align: left;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.year-2027-banner-kicker {
+  display: block;
+  color: #f4f0f7;
+  font-size: 15px;
+  line-height: 1.25;
+}
+
+.year-2027-banner-year {
+  display: block;
+  margin-top: 2px;
+  color: #d8b66a;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(2.15rem, 11vw, 2.85rem);
+  font-weight: 600;
+  line-height: 0.95;
+  letter-spacing: 0.04em;
+  text-shadow: 0 0 18px rgba(216, 182, 106, 0.28);
+}
+
+.year-2027-copy p {
+  margin: 0;
+  color: #f4f0f7;
+  font-size: 16px;
+  line-height: 1.65;
+}
+
+.year-2027-copy p + p {
+  margin-top: 12px;
+}
+
+.chat-scene--year-2027 .chat-composer-dock {
+  background: linear-gradient(180deg, rgba(29, 20, 45, 0.72), rgba(17, 14, 27, 0.94));
+  border-top: 1px solid rgba(244, 240, 247, 0.04);
+}
+
+.chat-scene--year-2027 .chat-composer-dock textarea {
+  border-color: rgba(216, 182, 106, 0.16);
+  background: rgba(36, 25, 55, 0.72);
+  color: #f4f0f7;
+}
+
+.chat-scene--year-2027 .chat-composer-dock textarea::placeholder {
+  color: #b7a8c9;
+}
+
+.chat-scene--year-2027 [data-bottom-nav] {
+  background: rgba(17, 14, 27, 0.92);
+}
+
+.chat-scene--year-2027 [data-tutorial-id="people-panel"] button {
+  box-shadow: none;
+}
+
+@media (max-width: 360px) {
+  .year-2027-banner {
+    min-height: 156px;
+    padding-right: 10px;
+  }
+
+  .year-2027-banner-kicker {
+    font-size: 14px;
+  }
+}
