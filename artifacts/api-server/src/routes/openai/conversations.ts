@@ -589,7 +589,9 @@ router.post("/conversations/:id/messages", async (req, res) => {
   const previous = history.filter(m => m.role === "user").map(m => m.content);
   const active = history.at(-1)?.chatContext;
   const intro = !active && effectiveContactId == null && userProfile?.introConversationId === id;
-  const plan = forecastRequest(normalizedContent, previous, active ?? (intro && !previous.length && userProfile?.birthTime && !userProfile.birthTimeUnknown && userProfile.birthLat != null && userProfile.birthLng != null
+  const plan = forecastRequest(normalizedContent, previous, card
+    ? { method: "solar", year: card.selectedYear ?? last?.chatContext?.year }
+    : active ?? (intro && !previous.length && userProfile?.birthTime && !userProfile.birthTimeUnknown && userProfile.birthLat != null && userProfile.birthLng != null
     ? { method: "solar", year: Number(conv.title) || undefined } : undefined));
   if (plan.retry && !plan.isSolar && !history.length && /пересчит|пересч[её]т/i.test(normalizedContent)
       && !/натал|транзит|синастри|прогресси|дирекци/i.test(normalizedContent)) {
@@ -630,16 +632,22 @@ router.post("/conversations/:id/messages", async (req, res) => {
         "Solar calculation rejected");
       throw new CalculationUnavailable();
     }
+    const savedPlace = and(eq(conversations.sessionId, sessionId), eq(messages.role, "assistant"),
+      sql`${messages.chatContext}->>'status' = 'complete' and ${messages.chatContext}->>'subject' = ${subject}
+        and ${messages.chatContext}->>'year' = ${String(forecast.year)} and ${messages.chatContext}->'solarPlace' is not null`);
+    const [savedHere] = await db.select({ ctx: messages.chatContext }).from(messages)
+      .innerJoin(conversations, eq(messages.conversationId, conversations.id))
+      .where(and(savedPlace, eq(messages.conversationId, id)))
+      .orderBy(desc(messages.id)).limit(1);
     const [saved] = await db.select({ ctx: messages.chatContext }).from(messages)
       .innerJoin(conversations, eq(messages.conversationId, conversations.id))
-      .where(and(eq(conversations.sessionId, sessionId), eq(messages.role, "assistant"),
-        sql`${messages.chatContext}->>'status' = 'complete' and ${messages.chatContext}->>'subject' = ${subject}
-          and ${messages.chatContext}->>'year' = ${String(forecast.year)} and ${messages.chatContext}->'solarPlace' is not null`))
+      .where(savedPlace)
       .orderBy(desc(messages.id)).limit(1);
-    const previousPlace = saved?.ctx?.solarPlace;
+    const previousPlace = savedHere?.ctx?.solarPlace;
+    const rememberedPlace = saved?.ctx?.solarPlace;
     const birth = { label: selected.birthPlace || "Место рождения", lat: selected.birthLat!, lng: selected.birthLng! };
     const home = contactProfile ? undefined : homePlace([{content:normalizedContent}, ...userMemories]);
-    const places = contactProfile ? [] : rememberedPlaces(userMemories, previousPlace);
+    const places = contactProfile ? [] : rememberedPlaces(userMemories, rememberedPlace);
     const uncertain = /(?:пока )?не знаю|не помню|не определил/i.test(reply || normalizedContent);
     const change = asksSolarMove(normalizedContent);
     const remembered = places.find((place) => place.label === reply);
@@ -651,7 +659,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
     solarPlace = switchingPeriod ? undefined : explicit ?? (card || uncertain || change ? undefined : previousPlace);
     if (solarPlace && !req.body.solarPlace && (uncertain || card?.uncertain)) solarPlace = { ...solarPlace, provisional: true };
     const alreadyConfirmed = previousPlace && solarPlace && previousPlace.lat === solarPlace.lat &&
-      previousPlace.lng === solarPlace.lng && saved?.ctx?.asOf === forecast.start;
+      previousPlace.lng === solarPlace.lng && savedHere?.ctx?.asOf === forecast.start;
     const confirmDate = solarPlace && !alreadyConfirmed
       ? confirmPlace(forecast, solarPlace, selected.birthDate, card) : undefined;
     if (!solarPlace || confirmDate || switchingPeriod) {

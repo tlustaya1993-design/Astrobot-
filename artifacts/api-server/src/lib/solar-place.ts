@@ -29,13 +29,13 @@ const catalog = CITIES.map(c => ({ ...c, keys: [c.name, ...(c.aliases ?? [])].fl
 
 export function textPlace(text: string, reply = false): SolarPlace | undefined {
   const q = normalizeCityQuery(text.replace(/[!?;:«»—]/g, " "));
-  if (/ (?:или|либо) |(?:^| )не (?:в|во|для|на) /.test(q)) return;
+  if (/ (?:или|либо) |(?:^| )не (?:в|во|для|на|по) /.test(q)) return;
   const found = catalog.filter(c => c.keys.some(k => {
     const at = (" " + q + " ").indexOf(" " + k + " ");
     if (at < 0) return false;
     const before = q.slice(0, at).trim();
     if (/(?:живу|родил(?:ся|ась)|перееду|работаю|учусь) (?:в|во)$/.test(before)) return false;
-    return (reply && !before) || /(?:^| )(?:в|во|для|на|город|городе|место|выбираю|будет|соляр|соляра|соляр (?:на )?\d{4}|встречу|встречаю)$/.test(before);
+    return (reply && !before) || /(?:^| )(?:в|во|для|на|по|город|городе|место|выбираю|будет|соляр|соляра|соляр (?:на )?\d{4}|встречу|встречаю)$/.test(before);
   }));
   if (found.length !== 1) return;
   const c = found[0];
@@ -44,7 +44,7 @@ export function textPlace(text: string, reply = false): SolarPlace | undefined {
 
 export function asksSolarMove(text: string) {
   return /другой город|измени\S*\s+город|сменить город|поменя\S*\s+город/i.test(text)
-    || (/(?:пересчита|пересч[её]т)/i.test(text) && /(?:для|на|в|во)\s+[\p{L}-]{3,}/iu.test(text));
+    || (/(?:пересчита|пересч[её]т)/i.test(text) && /(?:для|на|в|во|по)\s+[\p{L}-]{3,}/iu.test(text));
 }
 
 export function homePlace(memories: { content: string }[]) {
