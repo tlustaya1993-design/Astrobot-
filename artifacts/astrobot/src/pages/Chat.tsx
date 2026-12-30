@@ -314,7 +314,7 @@ export function AnswerProgress({ solar = false, checking = false }: { solar?: bo
   useEffect(() => {
     const start = Date.now();
     const timer = setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
-    const sparkle = solar && !reduceMotion
+    const sparkle = !reduceMotion
       ? setInterval(() => setMark((n) => (n + 1) % SOLAR_WAIT_MARKS.length), 420)
       : undefined;
     return () => {
@@ -327,9 +327,7 @@ export function AnswerProgress({ solar = false, checking = false }: { solar?: bo
     : seconds < 15 ? "Готовлю ответ" : "Покажу ответ после проверки";
   return <span className="text-sm text-muted-foreground">
     <span role="status">{label}</span>
-    {solar
-      ? <span aria-hidden="true"> {SOLAR_WAIT_MARKS[reduceMotion ? 0 : mark]}</span>
-      : <span aria-hidden="true"> · {seconds} с</span>}
+    <span aria-hidden="true"> {SOLAR_WAIT_MARKS[reduceMotion ? 0 : mark]}</span>
   </span>;
 }
 
@@ -992,7 +990,7 @@ export default function Chat() {
     autoScrollEnabledRef.current = true;
     trySendHaptic(lastSendHapticAtRef);
     try {
-      const newConvId = await sendMessage(userContent, selectedContactId, contactExtendedMode, conversationId);
+      const newConvId = await sendMessage(userContent, selectedContactId, contactExtendedMode, conversationId, undefined, !!solarPlaque || /соляр/i.test(userContent));
       if (newConvId) clearPaymentDraft();
       else {
         const draft = readPaymentDraft();
@@ -1075,7 +1073,7 @@ export default function Chat() {
     pendingScrollAfterSendRef.current = true;
     autoScrollEnabledRef.current = true;
     try {
-      const newConvId = await sendMessage(prompt.trim(), selectedContactId, contactExtendedMode, conversationId);
+      const newConvId = await sendMessage(prompt.trim(), selectedContactId, contactExtendedMode, conversationId, undefined, !!solarPlaque || !!cityCard || /соляр/i.test(prompt));
       if (newConvId) clearPaymentDraft();
       else {
         const draft = readPaymentDraft();
@@ -1105,7 +1103,7 @@ export default function Chat() {
     sending.current = true;
     try {
       await sendMessage(cityCard.original, selectedContactId, contactExtendedMode, conversationId,
-        { deliveryId: cityCard.deliveryId, place, year: cityCard.selectedYear });
+        { deliveryId: cityCard.deliveryId, place, year: cityCard.selectedYear }, true);
     } finally { sending.current = false; }
   };
   const choosePeriod = async (year: number) => {
@@ -1113,7 +1111,7 @@ export default function Chat() {
     sending.current = true;
     try {
       await sendMessage(cityCard.original, selectedContactId, contactExtendedMode, conversationId,
-        { deliveryId: cityCard.deliveryId, year });
+        { deliveryId: cityCard.deliveryId, year }, true);
     } finally { sending.current = false; }
   };
   const submitQuestion = async () => {
@@ -1168,7 +1166,8 @@ export default function Chat() {
     try {
       const resume = cityCard && !leavesSolarPlace(text) ? cityCard : undefined;
       const newConvId = await sendMessage(resume?.original ?? text, selectedContactId, contactExtendedMode, conversationId,
-        resume ? { deliveryId: resume.deliveryId, answer: text, year: resume.selectedYear } : undefined);
+        resume ? { deliveryId: resume.deliveryId, answer: text, year: resume.selectedYear } : undefined,
+        !!resume || !!solarPlaque || /соляр/i.test(text));
       if (newConvId && review) {
         try { localStorage.setItem(review, String(newConvId)); } catch { /* chat history is still available */ }
       }
@@ -1829,9 +1828,7 @@ export default function Chat() {
               }
               const delivery = msg as Delivery & { solarHeader?: SolarHeader; method?: string; checking?: boolean };
               const isErrMsg = msg.role === 'assistant' && !!msg.content?.trim() && isErrorMessage(msg.content);
-              const precedingUserMsg = isErrMsg
-                ? displayMessages.slice(0, idx).reverse().find(m => m.role === 'user') ?? null
-                : null;
+              const precedingUserMsg = displayMessages.slice(0, idx).reverse().find(m => m.role === 'user') ?? null;
               const isStreamingMsg =
                 isStreamVisibleHere &&
                 msg.role === 'assistant' &&
@@ -1904,7 +1901,7 @@ export default function Chat() {
                         />
                       ) : (
                         isStreamingMsg ? <AnswerProgress
-                          solar={delivery.method === "solar" || !!delivery.solarHeader || (!delivery.method && (!!solarPlaque || /соляр/i.test(precedingUserMsg?.content ?? displayMessages[idx - 1]?.content ?? "")))}
+                          solar={delivery.method === "solar" || !!delivery.solarHeader || !!solarPlaque || !!cityCard || /соляр/i.test(precedingUserMsg?.content ?? "")}
                           checking={!!delivery.checking}
                         /> :
                         <div className="flex space-x-1 py-1 not-prose">

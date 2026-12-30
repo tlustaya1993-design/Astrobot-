@@ -951,10 +951,10 @@ export const PLANET_SYMBOL: Record<string, string> = {
   "Южный Узел":    "☋",
 };
 
-function fmtP(p: PlanetPosition): string {
+function fmtP(p: PlanetPosition, houseKind?: "натальный" | "солярный"): string {
   const sym  = PLANET_SYMBOL[p.planet] ?? "";
   const ret  = p.retrograde ? " ℞" : "";
-  const h    = p.house ? ` (${p.house} дом)` : "";
+  const h    = p.house ? ` (${houseKind ? `${houseKind} ` : ""}${p.house} дом)` : "";
   const dig  = p.dignity ? ` [${p.dignity}]` : "";
   return `${sym} ${p.planet}: ${p.sign} ${p.degree}°${p.minute}'${ret}${h}${dig}`;
 }
@@ -1101,8 +1101,9 @@ function calcAdvancedFeatures(chart: NatalChart): AdvancedFeatures {
   return { partOfFortune, elementBalance, modalBalance, mutualReceptions, criticalDegrees, finalDispositor, dispositorChain, fixedStarConj };
 }
 
-export function formatNatalForPrompt(chart: NatalChart, options?: { omitHouses?: boolean }): string {
+export function formatNatalForPrompt(chart: NatalChart, options?: { omitHouses?: boolean; houseKind?: "натальный" }): string {
   const omitHouses = options?.omitHouses ?? false;
+  const houseKind = options?.houseKind;
   const lines: string[] = ["=== НАТАЛЬНАЯ КАРТА ==="];
 
   lines.push(`\nТриада:`);
@@ -1112,7 +1113,7 @@ export function formatNatalForPrompt(chart: NatalChart, options?: { omitHouses?:
   if (!omitHouses && chart.midheaven) lines.push(`  MC: ${chart.midheaven} ${chart.midheavenDegree}°`);
 
   lines.push(`\nПланеты:`);
-  for (const p of chart.planets) lines.push(`  ${omitHouses ? fmtPNoHouse(p) : fmtP(p)}`);
+  for (const p of chart.planets) lines.push(`  ${omitHouses ? fmtPNoHouse(p) : fmtP(p, houseKind)}`);
 
   const moonP = chart.moonPhase;
   lines.push(`\nФаза Луны: ${moonP.emoji} ${moonP.name} (элонгация ${moonP.elongation}°)`);
@@ -1290,9 +1291,9 @@ export function formatSolarReturnForPrompt(sr: SolarReturn): string {
   lines.push(`\nСолярный Асцендент: ${sr.chart.ascendant ?? "не рассчитан"}`);
   lines.push(`Солярный МС: ${sr.chart.midheaven ?? "не рассчитан"}`);
   lines.push(`\nПланеты в солярной карте:`);
-  for (const p of sr.chart.planets.slice(0, 10)) lines.push(`  ${fmtP(p)}`);
+  for (const p of sr.chart.planets.slice(0, 10)) lines.push(`  ${fmtP(p, "солярный")}`);
   for (const p of sr.chart.planets.filter((item) => item.planet === "Северный Узел" || item.planet === "Южный Узел"))
-    lines.push(`  ${fmtP(p)}`);
+    lines.push(`  ${fmtP(p, "солярный")}`);
   lines.push("Аспекты соляра (орб в градусах, без дат транзитов):");
   const shown = new Set(sr.chart.planets.slice(0, 10).map(p => p.planet));
   for (const a of sr.chart.aspects) {
@@ -1308,7 +1309,7 @@ export function formatSolarReturnForPrompt(sr: SolarReturn): string {
   if (sr.chart.houses && Object.keys(sr.chart.houseRulers).length > 0) {
     const place = (name?: Planet) => {
       const body = sr.chart.planets.find((p) => p.planet === name);
-      return body ? `${body.sign} ${body.degree}°, ${body.house} дом` : "положение не рассчитано";
+      return body ? `${body.sign} ${body.degree}°, солярный ${body.house} дом` : "положение не рассчитано";
     };
     const ascRuler = sr.chart.houseRulers[1];
     lines.push(`\nУправитель ASC соляра: ${ascRuler} — ${place(ascRuler)}`);
@@ -1324,6 +1325,34 @@ export function formatSolarReturnForPrompt(sr: SolarReturn): string {
     }
   }
   lines.push(`\nСтеллиум — три и более планеты в одном знаке или в одном доме. Две планеты рядом — соединение, даже если рядом узел, Хирон или Лилит.`);
+  return lines.join("\n");
+}
+
+const OVERLAY_ASPECTS: AspectName[] = ["соединение", "оппозиция", "трин", "квадрат", "секстиль"];
+
+export function formatSolarNatalOverlayForPrompt(solar: NatalChart, natal: NatalChart): string {
+  const lines: string[] = ["=== НАЛОЖЕНИЕ СОЛЯРА НА НАТАЛ ==="];
+  lines.push("Солярное Солнце совпадает с натальным Солнцем: это одно и то же положение.");
+  lines.push("Натальный дом и солярный дом — разные сетки. Одинаковый номер дома в двух картах не означает наложение.");
+  lines.push("«Попадает на», соединение и наложение пиши только если аспект есть в списке ниже.");
+
+  if (solar.houses) {
+    lines.push("\nНатальные планеты в домах соляра:");
+    for (const p of natal.planets) {
+      const solarHouse = getPlanetHouse(p.longitude, solar.houses);
+      const natalHouse = p.house != null ? `натальный ${p.house} дом → ` : "";
+      lines.push(`  ${p.planet}: ${natalHouse}солярный ${solarHouse} дом`);
+    }
+  }
+
+  const aspects = calcSynastry(solar, natal).aspects
+    .filter((aspect) => OVERLAY_ASPECTS.includes(aspect.aspect))
+    .slice(0, 30);
+  lines.push("\nАспекты соляра к наталу:");
+  if (aspects.length === 0) lines.push("  мажорных аспектов нет");
+  for (const aspect of aspects) {
+    lines.push(`  соляр.${aspect.planet1} ${aspect.aspect} натал.${aspect.planet2} (${aspect.orb}°)`);
+  }
   return lines.join("\n");
 }
 
