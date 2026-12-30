@@ -2,7 +2,7 @@ import { birthdayConflict } from "../../lib/birthday.js";
 import { randomUUID } from "node:crypto";
 import type { ChatContext, SolarCard, SolarPlace } from "@workspace/db";
 import { applyPlace, cityQuestion, confirmPlace, homePlace, parsePlace, rememberedPlaces, textPlace, unknownLabel } from "../../lib/solar-place.js";
-import { checkAnswer, keepVerifiedAnswer, UnverifiedAnswer, type Evidence } from "../../lib/answer-check.js";
+import { checkAnswer, keepVerifiedAnswer, repairShortStellium, UnverifiedAnswer, type Evidence } from "../../lib/answer-check.js";
 import { scopedHistory, dialogue, contextText, personalMemory, requestContext } from "../../lib/chat-context.js";
 import { Router, type IRouter } from "express";
 import { db, conversations, messages, usersTable, contactsTable, memoriesTable } from "@workspace/db";
@@ -752,7 +752,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
     contactProfile || ctx.solarCorrection ? [] : userMemories.map(m => ({ content: personalMemory(m.content) })).filter(m => m.content),
     nextExtended, usedSignals, lastHookTopic, hookAffirmation, isShortContinuation,
     topicAccompaniment, forecast, [normalizedContent, methodRequired].join(" "), evidence,
-  ) + `\nМетод: ${ctx.method}. Предыдущие интерпретации и память нужны для понимания разговора. Источник положений — только свежие расчёты. Не повторяй даты периода, город и время возвращения: их показывает интерфейс.${plan.limited ? " Пользователь запросил недоступную часть. Коротко скажи, что именно из его запроса сейчас нельзя посчитать, и разбери только доступное без дат и помесячных выводов." : ""}${plan.isSolar ? "\nПравила соляра: стеллиум — три и более планеты в одном знаке или в одном доме; две планеты рядом — соединение. Не дели год на половины, сезоны, благоприятные и сложные периоды. Не называй повышенную вероятность событий без расчётной опоры. Не предлагай календарь событий, лунар и точные даты транзитов года и не пиши, что их можно посмотреть отдельно, если пользователь сам об этом не спросил. Не упоминай недоступные методы без такого запроса. Не повторяй одну мысль в нескольких разделах и не заканчивай пересказом уже сказанного. Свяжи темы соляра с натальной картой: управитель ASC, ключевые дома и повтор темы в натале. Пиши плотно: один вывод, затем опора из карты." : ""}`;
+  ) + `\nМетод: ${ctx.method}. Предыдущие интерпретации и память нужны для понимания разговора. Источник положений — только свежие расчёты. Не повторяй даты периода, город и время возвращения: их показывает интерфейс.${plan.limited ? " Пользователь запросил недоступную часть. Коротко скажи, что именно из его запроса сейчас нельзя посчитать, и разбери только доступное без дат и помесячных выводов." : ""}${plan.isSolar ? "\nПравила соляра: стеллиум — три и более планеты в одном знаке или в одном доме; две планеты рядом — соединение. Не дели год на половины, сезоны, благоприятные и сложные периоды. Не называй повышенную вероятность событий без расчётной опоры. Не предлагай календарь событий, лунар и точные даты транзитов года и не пиши, что их можно посмотреть отдельно, если пользователь сам об этом не спросил. Не упоминай недоступные методы без такого запроса. Не повторяй одну мысль в нескольких разделах и не заканчивай пересказом уже сказанного. Свяжи темы соляра с натальной картой: управитель ASC, ключевые дома и повтор темы в натале. Пиши плотно: один вывод, затем опора из карты. Если запрос общий, разбери разные значимые сферы жизни по рассчитанной карте и не своди разные показатели к одному сценарию. Память и история нужны для персонализации и не заменяют разбор карты. Каждый следующий блок добавляет новый смысл и ничего не выдумывает. Показатели с одним смыслом объединяй, не повторяй тот же вывод. Если вопрос про одну сферу, держи фокус на ней. Сохрани глубину, уверенность, живой язык, смелость трактовки и персонализацию." : ""}`;
   // Keep the user's request, but never reintroduce superseded interpretations on follow-ups.
   const boundary = ctx.solarCorrection ? history.length :
     history.reduce((last, m, i) => m.role === "user" && m.chatContext?.solarCorrection ? i : last, -1);
@@ -930,22 +930,16 @@ router.post("/conversations/:id/messages", async (req, res) => {
         try {
           checkAnswer(fullResponse, evidence);
         } catch (err) {
-          if (!(err instanceof UnverifiedAnswer) || aiAttempt >= 1) throw err;
-          aiAttempt++;
-          logger.warn({ calculationId: ctx.calculationId, rejectionReason: err.reason }, "Retrying unverified answer");
-          fullResponse = "";
-          systemPrompt += "\nПредыдущий черновик не прошёл сверку с расчётом. Перепиши ответ целиком и опирайся только на переданные положения, дома, аспекты и фигуры. Стеллиум называй только если три и более планеты стоят в одном знаке или в одном доме.";
-          await Promise.race([generate(), new Promise<never>((_, reject) => {
-            provider.signal.addEventListener("abort", () => reject(new Error("Incomplete generation")), { once: true });
-            deadline = setTimeout(() => provider.abort(), 10 * 60_000);
-          })]);
+          if (!(err instanceof UnverifiedAnswer)) throw err;
+          const repaired = repairShortStellium(fullResponse, evidence);
           try {
-            checkAnswer(fullResponse, evidence);
-          } catch (retryErr) {
-            if (!(retryErr instanceof UnverifiedAnswer)) throw retryErr;
-            const kept = keepVerifiedAnswer(fullResponse, evidence);
-            if (!kept) throw retryErr;
-            logger.warn({ calculationId: ctx.calculationId, rejectionReason: retryErr.reason }, "Kept verified sentences after chart check");
+            checkAnswer(repaired, evidence);
+            fullResponse = repaired;
+          } catch (repairErr) {
+            if (!(repairErr instanceof UnverifiedAnswer)) throw repairErr;
+            const kept = keepVerifiedAnswer(repaired, evidence);
+            if (!kept) throw repairErr;
+            logger.warn({ calculationId: ctx.calculationId, rejectionReason: repairErr.reason }, "Kept verified sentences after chart check");
             fullResponse = kept;
           }
         }

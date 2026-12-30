@@ -155,6 +155,8 @@ describe("chat preflight", () => {
       const text = formatSolarReturnForPrompt(sample);
       expect(text).toContain("Управитель ASC соляра");
       expect(text).toContain("Управители ключевых домов");
+      expect(text).toMatch(/Северный Узел: .+\(\d+ дом\)/);
+      expect(text).toMatch(/Южный Узел: .+\(\d+ дом\)/);
       for (const pattern of sample.chart.aspectPatterns.filter((item) => item.type === "Стеллиум")) {
         expect(pattern.planets.length).toBeGreaterThanOrEqual(3);
         expect(pattern.planets.some((name) => ["Северный Узел", "Южный Узел", "Хирон", "Лилит"].includes(name))).toBe(false);

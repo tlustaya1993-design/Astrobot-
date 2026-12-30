@@ -495,25 +495,27 @@ it("restores a free city card, resumes the original once and scopes the result t
   expect(unknownNext.solarCard.uncertain).toBe(true);
 }, 30000);
 
-it("retries once when a solar draft fails the chart check", async () => {
-  const [chat] = await db.insert(conversations).values({ sessionId: "owner", title: "retry-check" }).returning();
-  output.queue = ["В соляре стеллиум Марса и Юпитера.", "Марс и Юпитер рядом. Обсудим карту."];
+it("renames a two-planet stellium without asking the model again", async () => {
+  const [chat] = await db.insert(conversations).values({ sessionId: "owner", title: "stellium-rename" }).returning();
+  output.queue = ["В соляре стеллиум Марса и Юпитера. Обсудим карту года."];
+  const before = inputs.length;
   const answer = await send(chat.id, "Соляр 2027 в Лондоне", null);
-  expect(answer).toContain("Марс и Юпитер рядом. Обсудим карту.");
+  expect(answer).toContain("В соляре соединение Марса и Юпитера.");
   expect(answer).not.toContain("стеллиум Марса и Юпитера");
-  expect(inputs.at(-1)).toContain("Предыдущий черновик не прошёл сверку");
+  expect(inputs.length).toBe(before + 1);
+  expect(inputs.at(-1)).not.toContain("Предыдущий черновик не прошёл сверку");
 }, 30000);
 
-it("delivers the verified part of a solar draft when the retry still fails the chart check", async () => {
+it("delivers the verified part of a solar draft without a second generation", async () => {
   const [chat] = await db.insert(conversations).values({ sessionId: "owner", title: "salvage-check" }).returning();
   output.queue = [
-    "Солнце в Тельце. Обсудим карту.",
-    "В соляре стеллиум Марса и Юпитера. Обсудим, как этот год меняет работу, деньги и опору, без выдуманных положений.",
+    "Солнце в Тельце. Обсудим, как этот год меняет работу, деньги и опору, без выдуманных положений.",
   ];
+  const before = inputs.length;
   const answer = await send(chat.id, "Соляр 2027 в Лондоне", null);
   expect(answer).toContain("Обсудим, как этот год меняет работу, деньги и опору, без выдуманных положений.");
-  expect(answer).not.toContain("стеллиум Марса и Юпитера");
   expect(answer).not.toContain("Солнце в Тельце");
   expect(answer).toContain("solarHeader");
   expect(answer).toContain('"done":true');
+  expect(inputs.length).toBe(before + 1);
 }, 30000);

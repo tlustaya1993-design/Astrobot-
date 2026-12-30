@@ -31,6 +31,8 @@ const names = [
   "плутон",
   "хирон",
   "лилит",
+  "северн",
+  "южн",
 ];
 const signs = [
   "овен|овн[аеу]",
@@ -208,6 +210,46 @@ export function checkAnswer(text: string, facts: Evidence) {
         throw new UnverifiedAnswer("planet_position");
     }
   }
+}
+
+function renameShortStellium(sentence: string) {
+  const swap = (from: string, to: string) =>
+    sentence.replace(new RegExp(from, "giu"), (word) =>
+      word[0] === word[0].toUpperCase() ? to[0].toUpperCase() + to.slice(1) : to,
+    );
+  return swap("стеллиуме", "соединении")
+    .replace(/стеллиума/giu, (word) => (word[0] === word[0].toUpperCase() ? "Соединения" : "соединения"))
+    .replace(/стеллиумом/giu, (word) => (word[0] === word[0].toUpperCase() ? "Соединением" : "соединением"))
+    .replace(/стеллиумы/giu, (word) => (word[0] === word[0].toUpperCase() ? "Соединения" : "соединения"))
+    .replace(/стеллиумов/giu, (word) => (word[0] === word[0].toUpperCase() ? "Соединений" : "соединений"))
+    .replace(/стеллиумах/giu, (word) => (word[0] === word[0].toUpperCase() ? "Соединениях" : "соединениях"))
+    .replace(/стеллиумам/giu, (word) => (word[0] === word[0].toUpperCase() ? "Соединениям" : "соединениям"))
+    .replace(/стеллиум/giu, (word) => (word[0] === word[0].toUpperCase() ? "Соединение" : "соединение"));
+}
+
+export function repairShortStellium(text: string, facts: Evidence) {
+  return text
+    .split(/(\n+)/)
+    .map((block) => {
+      if (/^\n+$/.test(block) || !/стеллиум/i.test(block)) return block;
+      return block
+        .split(/(?<=[.!?])\s+/)
+        .map((sentence) => {
+          if (!/стеллиум/i.test(sentence)) return sentence;
+          if (/(?:^|[^\p{L}])(?:нет|без|не)\s+стеллиум\p{L}*|стеллиум\p{L}*\s+нет/iu.test(sentence)) return sentence;
+          try {
+            checkAnswer(sentence, facts);
+            return sentence;
+          } catch (err) {
+            if (!(err instanceof UnverifiedAnswer) || err.reason !== "stellium") return sentence;
+          }
+          planet.lastIndex = 0;
+          const named = [...new Set([...sentence.matchAll(planet)].map((match) => match[1].toLowerCase()))];
+          return named.length > 0 && named.length < 3 ? renameShortStellium(sentence) : sentence;
+        })
+        .join(" ");
+    })
+    .join("");
 }
 
 export function keepVerifiedAnswer(text: string, facts: Evidence) {

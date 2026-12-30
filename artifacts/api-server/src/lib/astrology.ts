@@ -1291,6 +1291,8 @@ export function formatSolarReturnForPrompt(sr: SolarReturn): string {
   lines.push(`Солярный МС: ${sr.chart.midheaven ?? "не рассчитан"}`);
   lines.push(`\nПланеты в солярной карте:`);
   for (const p of sr.chart.planets.slice(0, 10)) lines.push(`  ${fmtP(p)}`);
+  for (const p of sr.chart.planets.filter((item) => item.planet === "Северный Узел" || item.planet === "Южный Узел"))
+    lines.push(`  ${fmtP(p)}`);
   lines.push("Аспекты соляра (орб в градусах, без дат транзитов):");
   const shown = new Set(sr.chart.planets.slice(0, 10).map(p => p.planet));
   for (const a of sr.chart.aspects) {
