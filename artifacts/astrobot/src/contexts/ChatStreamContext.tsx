@@ -362,7 +362,12 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
             if (!dataStr || dataStr === "[DONE]") continue;
             try {
               const data = JSON.parse(dataStr);
-              if (data.solarHeader) solarHeader = data.solarHeader;
+              if (data.solarHeader) {
+                solarHeader = data.solarHeader;
+                setLocalMessages((prev) =>
+                  prev.map((m) => (m.id === streamingAssistantId ? { ...m, solarHeader, method: data.method ?? "solar" } : m)),
+                );
+              }
               if (data.content) {
                 pendingContent += data.content;
                 if (shouldFlushNow(pendingContent)) {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Message } from "@workspace/db";
-import { checkAnswer, UnverifiedAnswer } from "../answer-check.js";
+import { checkAnswer, keepVerifiedAnswer, UnverifiedAnswer } from "../answer-check.js";
 import { contextText, dialogue, personalMemory, scopedHistory } from "../chat-context.js";
 import { forecastRequest, solarPeriod } from "../forecast.js";
 import { calcNatalChart } from "../astrology.js";
@@ -79,6 +79,11 @@ describe("dialogue boundaries", () => {
     });
     expect(forecastRequest("Прогрессии", [], { method: "solar", year: 2027 }).isSolar).toBe(false);
     expect(forecastRequest("Солнечная дуга").method).toBe("arc");
+    expect(forecastRequest("Расскажи про мой характер", ["Соляр 2026–2027"], { method: "solar", year: 2026 }))
+      .toMatchObject({ method: "natal", isSolar: false });
+    expect(forecastRequest("Какой у меня асцендент?", [], { method: "solar", year: 2026 }).method).toBe("natal");
+    expect(forecastRequest("А что насчёт денег?", [], { method: "solar", year: 2026 }))
+      .toMatchObject({ method: "solar", year: 2026 });
   });
 });
 describe("output is verified independently of input", () => {
@@ -154,5 +159,23 @@ describe("output is verified independently of input", () => {
     expect(() => checkAnswer("Если хочешь, могу посмотреть точные транзиты года.", facts)).toThrow(UnverifiedAnswer);
     expect(() => checkAnswer("Конкретные даты — это транзиты, которые ты можешь смотреть отдельно.", facts)).toThrow(UnverifiedAnswer);
     expect(() => checkAnswer("Марс и Юпитер в соединении.", facts)).not.toThrow();
+    const spread = ["Овен", "Телец", "Близнецы", "Рак", "Лев", "Дева", "Весы", "Скорпион", "Стрелец", "Козерог"] as const;
+    const noCluster = {
+      ...bare,
+      solar: {
+        ...bare.solar!,
+        planets: bare.solar!.planets.map((item, index) => ({ ...item, sign: spread[index % spread.length], house: (index % 10) + 1 })),
+      },
+      natal: {
+        ...bare.natal!,
+        planets: bare.natal!.planets.map((item, index) => ({ ...item, sign: spread[(index + 3) % spread.length], house: (index % 10) + 1 })),
+      },
+    };
+    expect(() => checkAnswer("В соляре нет стеллиума.", noCluster)).not.toThrow();
+    expect(() => checkAnswer("Это не стеллиум: Марс и Юпитер рядом.", noCluster)).not.toThrow();
+    expect(keepVerifiedAnswer(
+      "В соляре стеллиум Марса и Юпитера. Год про смену формата работы, денег и опоры, без выдуманных положений.",
+      facts,
+    )).toBe("Год про смену формата работы, денег и опоры, без выдуманных положений.");
   });
 });

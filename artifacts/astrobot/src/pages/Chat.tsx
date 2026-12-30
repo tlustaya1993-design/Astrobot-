@@ -510,6 +510,15 @@ export default function Chat() {
     return [...persisted, ...pendingLocal];
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [conversation?.messages, localMessagesForView]);
+  const solarPlaque = useMemo(() => {
+    let header: SolarHeader | undefined;
+    for (let i = displayMessages.length - 1; i >= 0; i--) {
+      const message = displayMessages[i] as { method?: string; solarHeader?: SolarHeader };
+      if (message.solarHeader) header = message.solarHeader;
+      if (message.method) return message.method === "solar" ? header : undefined;
+    }
+    return header;
+  }, [displayMessages]);
 
   // Do not clear local stream state on navigation — fetch continues; filter by conversationId above.
 
@@ -1586,6 +1595,7 @@ export default function Chat() {
             onContactsLoaded={setContactsCount}
             onboardingHighlightAdd={onboardingPhase === 'step2'}
           />
+          {solarPlaque && !feedOpen && <SolarReadingHeader header={solarPlaque} />}
 
           {/* Messages */}
           <div
@@ -1794,7 +1804,7 @@ export default function Chat() {
                   </div>
                 ) : null;
               }
-              const delivery = msg as Delivery & { solarHeader?: SolarHeader };
+              const delivery = msg as Delivery & { solarHeader?: SolarHeader; method?: string };
               const isErrMsg = msg.role === 'assistant' && !!msg.content?.trim() && isErrorMessage(msg.content);
               const precedingUserMsg = isErrMsg
                 ? displayMessages.slice(0, idx).reverse().find(m => m.role === 'user') ?? null
@@ -1861,7 +1871,6 @@ export default function Chat() {
                   >
                     {msg.role !== 'user' ? (
                       <>
-                      {delivery.solarHeader && <SolarReadingHeader header={delivery.solarHeader} />}
                       {msg.content?.trim() ? (
                         <AstroMarkdown
                           content={msg.content}

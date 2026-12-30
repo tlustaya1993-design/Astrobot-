@@ -81,6 +81,19 @@ export function leavesSolarPlace(text: string) {
   );
 }
 
+export function keepsSolarDialogue(text: string, retry = correction.test(text) || !!birthdayClaim(text)) {
+  if (retry || solarYearClaim(text) || periodYears(text).length) return true;
+  if (/другой город|измени\S*\s+город|сменить город|поменя\S*\s+город|этот период|этом периоде|этом соляре/i.test(text))
+    return true;
+  const normalized = text.trim().toLowerCase().replace(/ё/g, "е");
+  if (/^(?:да|ага|угу|ок|окей|давай|продолжай|дальше|подробнее|расскажи подробнее|почему)[.!?…]*$/i.test(normalized))
+    return true;
+  if (/^(?:а|и)\s+/i.test(normalized)) return true;
+  if (/^(?:почему|зачем|что насчет|расскажи подробнее)\b/i.test(normalized)) return true;
+  if (/имел[аи]? в виду|во втором пункте|в первом пункте/i.test(normalized)) return true;
+  return normalized.length <= 48 && /подробнее|продолж|дальше|почему ты/i.test(normalized);
+}
+
 export function forecastRequest(
   text: string,
   previous: string[] = [],
@@ -110,7 +123,8 @@ export function forecastRequest(
   };
   const prior = [...previous].reverse().find((q) => explicit(q));
   const asked = explicit(text);
-  const method = asked ?? active?.method ?? (prior && explicit(prior)) ?? "natal";
+  const held = active?.method ?? (prior && explicit(prior));
+  const method = asked ?? (held === "solar" && !keepsSolarDialogue(text, retry) ? "natal" : held) ?? "natal";
   const isSolar = method === "solar";
   const years = yearsIn(text);
   const next = /следующ\S* (?:соляр|день рождения|возвращени)|соляр на следующ|ближайш\S* соляр/i.test(text);
