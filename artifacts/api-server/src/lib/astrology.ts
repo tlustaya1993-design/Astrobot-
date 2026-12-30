@@ -1321,7 +1321,7 @@ export function formatSolarReturnForPrompt(sr: SolarReturn): string {
       lines.push(`  H${h + 1}: ${longitudeToSign(cusp)} ${longitudeToDeg(cusp)}° → ${sr.chart.houseRulers[h + 1]}`);
     }
   }
-  lines.push(`\nСтеллиум — только три и более планеты. Две планеты рядом — соединение, даже если рядом узел, Хирон или Лилит.`);
+  lines.push(`\nСтеллиум — три и более планеты в одном знаке или в одном доме. Две планеты рядом — соединение, даже если рядом узел, Хирон или Лилит.`);
   return lines.join("\n");
 }
 
