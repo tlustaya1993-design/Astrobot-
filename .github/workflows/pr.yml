@@ -1,0 +1,44 @@
+name: Verify PR
+on:
+  pull_request:
+    branches: [dev, main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 127.0.0.1:55432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.24.0
+      - run: npm install --global pnpm@9.15.9
+      - run: pnpm install --frozen-lockfile
+      - name: Typecheck libraries, API and frontend
+        run: pnpm typecheck
+      - name: API, astrology, billing and recovery tests
+        run: pnpm --filter @workspace/api-server test
+      - name: PostgreSQL bootstrap, upgrade from PR base, repeat and reconciliation
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          mkdir -p artifacts/api-server/.ci-base
+          git archive "$BASE_SHA" lib/db/src | tar -C artifacts/api-server/.ci-base -xf -
+          cd artifacts/api-server
+          node --import tsx check-postgres.mjs
+      - run: BASE_PATH=/ pnpm --filter @workspace/astrobot run build
+      - run: pnpm --filter @workspace/api-server run build

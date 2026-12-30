@@ -2,12 +2,14 @@ import type { Request, Response, NextFunction } from "express";
 import jwt from "jsonwebtoken";
 import { JWT_SECRET } from "../routes/auth.js";
 
-declare module "express" {
-  interface Request {
-    sessionId?: string;
-    authEmail?: string;
-    /** True only when sessionId came from a verified bearer token, not x-session-id. */
-    authenticated?: boolean;
+declare global {
+  namespace Express {
+    interface Request {
+      sessionId?: string;
+      authEmail?: string;
+      /** True only when sessionId came from a verified bearer token, not x-session-id. */
+      authenticated?: boolean;
+    }
   }
 }
 

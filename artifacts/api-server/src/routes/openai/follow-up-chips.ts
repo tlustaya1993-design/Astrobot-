@@ -106,7 +106,7 @@ router.post("/conversations/:id/follow-up-chips", async (req, res) => {
     const requestedContactId =
       typeof body.contactId === "number" && Number.isFinite(body.contactId)
         ? body.contactId
-        : conv.contactId;
+        : body.contactId === null ? null : conv.contactId;
 
     if (requestedContactId) {
       const [row] = await db

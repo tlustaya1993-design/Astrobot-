@@ -74,7 +74,20 @@ async function attachFullApplication(root: Express): Promise<void> {
     }
 
     if (db.pool) {
+      // pg emits errors for idle pooled connections during a database restart.
+      db.pool.on("error", (err: Error) => logger.error({ err, event: "db.idle_connection_error" }, "Idle DB connection lost"));
       startDbInitInBackground(db.pool, db.runDbMigrations);
+      const { startPendingRecovery } = await import("./lib/billing-ledger.js");
+      const waitForSchema = () => {
+        if (getDbInitStatus() !== "pending") startPendingRecovery();
+        else setTimeout(waitForSchema, 2000).unref();
+      };
+      // During a rolling upgrade, earlier instances may not send heartbeats.
+      if (process.env.CHAT_RECOVERY_DISABLED === "true") {
+        logger.warn({ event: "billing.recovery_disabled" }, "Pending recovery paused for rollout");
+      } else {
+        waitForSchema();
+      }
     } else {
       logger.warn(
         { env: db.getDatabaseConnectionDiagnostics().env },

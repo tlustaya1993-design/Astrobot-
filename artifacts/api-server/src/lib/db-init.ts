@@ -121,6 +121,9 @@ export function startDbInitInBackground(
         "Database migrations complete",
       );
 
+      // Isolated staging must never restore a backup, grant real credits or start notification jobs.
+      if (process.env.ASTROBOT_STAGING === "1") return;
+
       // Detect wipe / brand-new empty prod DB early (Telegram if configured).
       if (process.env.NODE_ENV === "production" && tables.includes("users")) {
         try {

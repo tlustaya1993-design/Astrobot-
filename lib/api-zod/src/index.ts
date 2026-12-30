@@ -1,3 +1,11 @@
-// kb-sync-test: multi-tier push verification 2026-07-24, safe to remove
 export * from "./generated/api";
-export * from "./generated/types";
+export * from "./generated/types/apiError";
+export * from "./generated/types/generateOpenaiImageBodySize";
+export * from "./generated/types/healthStatus";
+export * from "./generated/types/openaiConversation";
+export * from "./generated/types/openaiConversationContactAvatarConfig";
+export * from "./generated/types/openaiConversationWithMessages";
+export * from "./generated/types/openaiError";
+export * from "./generated/types/openaiMessage";
+export * from "./generated/types/upsertUserBody";
+export * from "./generated/types/user";
