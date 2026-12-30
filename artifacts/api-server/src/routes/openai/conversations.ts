@@ -832,7 +832,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
         clientDisconnected = true;
       }
     };
-    if (ctx.solarHeader) safeWrite(`data: ${JSON.stringify({ solarHeader: ctx.solarHeader, method: ctx.method })}\n\n`);
+    safeWrite(`data: ${JSON.stringify({ method: ctx.method, ...(ctx.solarHeader ? { solarHeader: ctx.solarHeader } : {}) })}\n\n`);
 
     let fullResponse = "";
     const unknownTimePreface = !forecast?.solar && !contactProfile && userProfile?.birthTimeUnknown
@@ -926,6 +926,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
         clearTimeout(deadline);
       }
       const checking = performance.now();
+      safeWrite(`data: ${JSON.stringify({ phase: "checking" })}\n\n`);
       try {
         try {
           checkAnswer(fullResponse, evidence);

@@ -356,7 +356,10 @@ it("keeps the onboarding profile and free allowance through registration and a f
     });
   output.text = "Давайте уточним приоритеты.";
   output.finish = "stop";
-  expect(await send(dialog.id, "Расскажи подробнее", null)).toContain('"done":true');
+  const continued = await send(dialog.id, "Расскажи подробнее", null);
+  expect(continued).toContain('"done":true');
+  expect(continued).toContain('"method":"solar"');
+  expect(continued).toContain('"phase":"checking"');
   expect(inputs.at(-1)).toContain("Обсудим запуск проекта");
   expect(inputs.at(-1)).not.toContain("Солнце в Тельце");
   expect(inputs.at(-1)).toContain("СОЛЯРНАЯ КАРТА 2027");
