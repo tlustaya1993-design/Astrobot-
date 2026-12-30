@@ -36,7 +36,10 @@ it("confirms another calendar date only for the actual location", () => {
 });
 
 it("uses the requested year and subject in past, future and neutral prompts", () => {
-  expect(cityQuestion()).toBe("В каком городе встречать этот соляр?");
+  expect(cityQuestion(2026, false, "female")).toBe("В каком городе ты встретила этот соляр?");
+  expect(cityQuestion(2026, false, "male")).toBe("В каком городе ты встретил этот соляр?");
+  expect(cityQuestion(2026, false, null)).toBe("Где ты встречал(а) этот соляр?");
+  expect(cityQuestion(2027, true, "female")).toBe("В каком городе планируешь встретить этот соляр?");
   expect(cityQuestion(2024,false,"female","Иван")).toContain("контакта «Иван»");
 });
 

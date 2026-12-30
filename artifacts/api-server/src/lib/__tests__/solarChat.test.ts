@@ -466,14 +466,20 @@ it("restores a free city card, resumes the original once and scopes the result t
   expect(await send(id,"Натальная карта",null)).toContain('"done":true');
   expect(await send(id,"Транзиты сегодня",null)).toContain('"done":true');
   const yearId = await create();
+  const unpaid = await ledger();
   const asked = JSON.parse(await send(yearId, "Соляр", null));
   const windows = solarWindows("1993-11-16");
-  expect(asked.prompt).toBe("Какой период соляра разобрать?");
   expect(asked.solarCard.periods).toEqual(windows);
-  const chosen = JSON.parse(await send(yearId, "Соляр", null, undefined, false, {
-    solarReply: asked.solarCard.deliveryId, solarYear: windows[0].year,
+  expect(asked.solarCard.selectedYear).toBe(windows[0].year);
+  expect(asked.prompt).toMatch(/город|встреч/i);
+  expect(asked.solarCard.places?.some((place: {label:string}) => place.label === "Казань")).toBe(true);
+  expect(asked.solarCard.places?.some((place: {hint?:string}) => place.hint === "Город рождения")).toBe(false);
+  const switched = JSON.parse(await send(yearId, "Соляр", null, undefined, false, {
+    solarReply: asked.solarCard.deliveryId, solarYear: windows[1].year,
   }));
-  expect(chosen.prompt).toBe(`${windows[0].label}. В каком городе встречать этот соляр?`);
-  expect(chosen.solarCard.places?.some((place: {label:string}) => place.label === "Казань")).toBe(true);
-  expect(chosen.solarCard.places?.some((place: {hint?:string}) => place.hint === "Город рождения")).toBe(false);
+  expect(switched.solarCard.selectedYear).toBe(windows[1].year);
+  expect(switched.prompt).toMatch(/планируешь|встреч/i);
+  expect(await ledger()).toBe(unpaid);
+  const unknownNext = JSON.parse(await send(yearId, "Не помню", null));
+  expect(unknownNext.solarCard.uncertain).toBe(true);
 }, 30000);

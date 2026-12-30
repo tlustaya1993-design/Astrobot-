@@ -1,7 +1,7 @@
 import { birthdayConflict } from "../../lib/birthday.js";
 import { randomUUID } from "node:crypto";
 import type { SolarCard, SolarPlace } from "@workspace/db";
-import { applyPlace, cityQuestion, confirmPlace, homePlace, parsePlace, periodQuestion, rememberedPlaces, textPlace } from "../../lib/solar-place.js";
+import { applyPlace, cityQuestion, confirmPlace, homePlace, parsePlace, rememberedPlaces, textPlace, unknownLabel } from "../../lib/solar-place.js";
 import { checkAnswer, UnverifiedAnswer, type Evidence } from "../../lib/answer-check.js";
 import { scopedHistory, dialogue, contextText, personalMemory, requestContext } from "../../lib/chat-context.js";
 import { Router, type IRouter } from "express";
@@ -605,29 +605,18 @@ router.post("/conversations/:id/messages", async (req, res) => {
   if (plan.isSolar) {
     const periods = solarWindows(selected.birthDate);
     const requestedYear = Number(req.body.solarYear);
-    const pickedYear = card?.step === "period" && periods.some((item) => item.year === requestedYear)
-      ? requestedYear : undefined;
-    if (plan.year == null && !plan.next && !plan.current && pickedYear == null && card?.step !== "city") {
-      if (!selected.birthTime || ("birthTimeUnknown" in selected && selected.birthTimeUnknown) || selected.birthLat == null || selected.birthLng == null) {
-        throw new CalculationUnavailable();
-      }
-      const prompt = periodQuestion();
-      const data: SolarCard = {
-        deliveryId: requestId ?? randomUUID(), original: normalizedContent, step: "period", periods,
-        birth: { label: selected.birthPlace || "Место рождения", lat: selected.birthLat, lng: selected.birthLng },
-      };
-      const inserted = await offerSolarChoice({
-        conversationId: id, lastId: last?.id, contactId: effectiveContactId, extended: nextExtended, subject,
-        content: normalizedContent, prompt, card: data,
-        context: requestContext(undefined, subject, nextExtended, [], "solar"),
-      });
-      if (!inserted) { res.status(409).json({ error: "Диалог изменился. Обнови страницу." }); return; }
-      res.status(202).json({ solarCard: data, prompt });
-      return;
-    }
-    const forcedYear = pickedYear ?? (card ? last.chatContext!.year : plan.year);
+    const pickedYear = Number.isFinite(requestedYear) && (
+      periods.some((item) => item.year === requestedYear) || requestedYear === plan.year || requestedYear === card?.selectedYear
+    ) ? requestedYear : undefined;
+    const selectedYear = pickedYear
+      ?? card?.selectedYear
+      ?? (card ? last.chatContext?.year : undefined)
+      ?? plan.year
+      ?? (plan.next ? periods[1]?.year : undefined)
+      ?? periods[0]?.year;
+    const switchingPeriod = !!card && pickedYear != null && !req.body.solarPlace && pickedYear !== (card.selectedYear ?? last.chatContext?.year);
     try {
-      forecast = solarPeriod(selected, forcedYear != null ? { ...plan, year: forcedYear, next: false } : plan);
+      forecast = solarPeriod(selected, selectedYear != null ? { ...plan, year: selectedYear, next: false } : plan);
     } catch (error) {
       const validation = error instanceof Error && /^Invalid solar (return$|position|aspects)/.test(error.message);
       logger.warn({ event: validation ? "chart.validation_failed" : "chart.unavailable", method: "solar" },
@@ -644,28 +633,34 @@ router.post("/conversations/:id/messages", async (req, res) => {
     const birth = { label: selected.birthPlace || "Место рождения", lat: selected.birthLat!, lng: selected.birthLng! };
     const home = contactProfile ? undefined : homePlace([{content:normalizedContent}, ...userMemories]);
     const places = contactProfile ? [] : rememberedPlaces(userMemories, previousPlace);
-    const uncertain = /(?:пока )?не знаю|не определил/i.test(reply || normalizedContent);
+    const uncertain = /(?:пока )?не знаю|не помню|не определил/i.test(reply || normalizedContent);
     const change = /другой город|измени.*город|сменить город|поменя.*город/i.test(normalizedContent);
     const remembered = places.find((place) => place.label === reply);
     const explicit = req.body.solarPlace ? parsePlace(req.body.solarPlace) :
-      card?.step === "city" && /^(?:да|подтверждаю|продолжить)[.!]?$/i.test(reply) ? card.candidate :
+      card && /^(?:да|подтверждаю|продолжить)[.!]?$/i.test(reply) ? card.candidate :
       remembered ??
       (/город проживания/i.test(reply || normalizedContent) ? home :
-      textPlace(reply || normalizedContent, card?.step === "city" || /пересчита|сменить город|поменяй город/i.test(normalizedContent)));
-    solarPlace = explicit ?? (card?.step === "city" || uncertain || change ? undefined : previousPlace);
+      textPlace(reply || normalizedContent, !!card || /пересчита|сменить город|поменяй город/i.test(normalizedContent)));
+    solarPlace = switchingPeriod ? undefined : explicit ?? (card || uncertain || change ? undefined : previousPlace);
     if (solarPlace && !req.body.solarPlace && (uncertain || card?.uncertain)) solarPlace = { ...solarPlace, provisional: true };
     const alreadyConfirmed = previousPlace && solarPlace && previousPlace.lat === solarPlace.lat &&
       previousPlace.lng === solarPlace.lng && saved?.ctx?.asOf === forecast.start;
     const confirmDate = solarPlace && !alreadyConfirmed
       ? confirmPlace(forecast, solarPlace, selected.birthDate, card) : undefined;
-    if (!solarPlace || confirmDate) {
+    if (!solarPlace || confirmDate || switchingPeriod) {
+      const future = +forecast.asOf > Date.now();
       const prompt = confirmDate
         ? `Дата солнечного возвращения отличается от дня рождения. Подтверди место на ${confirmDate} — ${solarPlace!.label}. Или выбери другой город.`
-        : card?.step === "city" && !uncertain ? "Не удалось однозначно определить город. Выбери его из подсказок или укажи другой город."
-        : [periods.find((item) => item.year === forecast!.year)?.label, cityQuestion(forecast!.year, +forecast!.asOf > Date.now(), userProfile?.gender, contactProfile?.name)]
-          .filter(Boolean).join(". ");
-      const data: SolarCard = { deliveryId: requestId ?? randomUUID(), original: normalizedContent, step: "city",
-        birth, home, places, candidate: solarPlace, confirmDate, uncertain: uncertain || card?.uncertain };
+        : card && !switchingPeriod && !uncertain && !explicit && reply ? "Не удалось однозначно определить город. Выбери его из подсказок или укажи другой город."
+        : cityQuestion(forecast.year, future, contactProfile ? undefined : userProfile?.gender, contactProfile?.name);
+      const showPeriods = !confirmDate && periods.some((item) => item.year === forecast!.year);
+      const data: SolarCard = {
+        deliveryId: requestId ?? randomUUID(), original: normalizedContent, step: "city",
+        periods: showPeriods ? periods : undefined, selectedYear: forecast.year,
+        cityPrompt: prompt, unknownLabel: unknownLabel(future), future,
+        birth, home, places, candidate: confirmDate ? solarPlace : switchingPeriod ? previousPlace : solarPlace,
+        confirmDate, uncertain: uncertain || card?.uncertain,
+      };
       const inserted = await offerSolarChoice({
         conversationId: id, lastId: last?.id, contactId: effectiveContactId, extended: nextExtended, subject,
         content: normalizedContent, prompt, card: data,
