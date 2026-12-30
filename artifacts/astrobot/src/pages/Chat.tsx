@@ -297,15 +297,26 @@ function alignScrollAfterUserSend(
 }
 
 
-function AnswerProgress() {
+function solarProgressLabel(seconds: number, checking: boolean) {
+  if (checking) return "Проверяю точность ответа…";
+  if (seconds < 5) return "Рассчитываю карту соляра…";
+  if (seconds < 15) return "Анализирую планеты и аспекты…";
+  if (seconds < 25) return "Определяю ключевые темы года…";
+  return "Собираю персональный прогноз…";
+}
+
+function AnswerProgress({ solar = false, checking = false }: { solar?: boolean; checking?: boolean }) {
   const [seconds, setSeconds] = useState(0);
   useEffect(() => {
     const start = Date.now();
     const timer = setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
     return () => clearInterval(timer);
   }, []);
+  const label = solar
+    ? solarProgressLabel(seconds, checking)
+    : seconds < 15 ? "Готовлю ответ" : "Покажу ответ после проверки";
   return <span className="text-sm text-muted-foreground">
-    <span role="status">{seconds < 15 ? "Готовлю ответ" : "Покажу ответ после проверки"}</span>
+    <span role="status">{label}</span>
     <span aria-hidden="true"> · {seconds} с</span>
   </span>;
 }
@@ -1804,7 +1815,7 @@ export default function Chat() {
                   </div>
                 ) : null;
               }
-              const delivery = msg as Delivery & { solarHeader?: SolarHeader; method?: string };
+              const delivery = msg as Delivery & { solarHeader?: SolarHeader; method?: string; checking?: boolean };
               const isErrMsg = msg.role === 'assistant' && !!msg.content?.trim() && isErrorMessage(msg.content);
               const precedingUserMsg = isErrMsg
                 ? displayMessages.slice(0, idx).reverse().find(m => m.role === 'user') ?? null
@@ -1880,7 +1891,10 @@ export default function Chat() {
                           }
                         />
                       ) : (
-                        isStreamingMsg ? <AnswerProgress /> :
+                        isStreamingMsg ? <AnswerProgress
+                          solar={delivery.method === "solar" || !!delivery.solarHeader || (!delivery.method && (!!solarPlaque || /соляр/i.test(precedingUserMsg?.content ?? displayMessages[idx - 1]?.content ?? "")))}
+                          checking={!!delivery.checking}
+                        /> :
                         <div className="flex space-x-1 py-1 not-prose">
                           <svg className="w-1.5 h-1.5 text-primary typing-dot" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" /></svg>
                           <svg className="w-1.5 h-1.5 text-primary typing-dot" viewBox="0 0 10 10"><circle cx="5" cy="5" r="5" /></svg>
