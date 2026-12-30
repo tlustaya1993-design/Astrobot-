@@ -552,9 +552,11 @@ function detectAspectPatterns(planets: PlanetPosition[], aspects: Aspect[]): Asp
   const patterns: AspectPattern[] = [];
   const n = planets.length;
 
-  // Stellium: 3+ planets within same sign (or 10°)
+  // Stellium: 3+ of the ten planets in the same sign. Nodes, Chiron and Lilith do not complete a stellium.
+  const bodies = planets.filter((p) =>
+    !["Хирон", "Лилит", "Северный Узел", "Южный Узел"].includes(p.planet));
   const bySig = new Map<string, Planet[]>();
-  for (const p of planets) {
+  for (const p of bodies) {
     const k = p.sign;
     if (!bySig.has(k)) bySig.set(k, []);
     bySig.get(k)!.push(p.planet);
@@ -728,45 +730,73 @@ function buildPlanets(jd: number, houses: number[] | null): PlanetPosition[] {
 
 // ─── Solar Return ─────────────────────────────────────────────────────────────
 
+/** A return belongs to the birthday anniversary, even if UTC crosses New Year. */
 export function calcSolarReturn(
   birthDateStr: string, birthTimeStr: string | null,
   lat: number | null, lon: number | null,
   returnYear: number
 ): SolarReturn {
-  // Convert local birth time to UTC before computing natal sun longitude
-  const birthResolved = resolveUtcBirthTime(birthDateStr, birthTimeStr, lat, lon);
-  const [bY, bM, bD]  = birthResolved.utcDateStr.split("-").map(Number);
-  let bH = 12, bMin = 0;
-  if (birthResolved.utcTimeStr) { [bH, bMin] = birthResolved.utcTimeStr.split(":").map(Number); }
-
-  const birthJD     = dateToJD(bY, bM, bD, bH, bMin);
-  const natalSunLon = sunLongitude(birthJD);
-
-  // Binary search: find JD in returnYear when Sun returns to natal longitude
-  let lo = dateToJD(returnYear, bM - 1 < 1 ? 1 : bM - 1, 1);
-  let hi = lo + 380;
-
-  for (let iter = 0; iter < 50; iter++) {
-    const mid = (lo + hi) / 2;
-    const diff = normalizeAngle(sunLongitude(mid) - natalSunLon);
-    if (diff > 180) hi = mid; else lo = mid;
-    if (hi - lo < 0.00001) break;
+  const birth = new Date(birthDateStr + "T00:00:00Z");
+  if (!Number.isInteger(returnYear) || returnYear < 1000 || returnYear > 9998 ||
+      !Number.isFinite(birth.getTime()) || birth.toISOString().slice(0, 10) !== birthDateStr ||
+      !birthTimeStr || !/^([01]\d|2[0-3]):[0-5]\d$/.test(birthTimeStr) ||
+      lat == null || lon == null || !Number.isFinite(lat) || Math.abs(lat) > 90 ||
+      !Number.isFinite(lon) || Math.abs(lon) > 180) {
+    throw new Error("Invalid solar return inputs");
   }
+  const resolved = resolveUtcBirthTime(birthDateStr, birthTimeStr, lat, lon);
+  if (!resolved.timezone || !resolved.utcTimeStr) throw new Error("Missing birth timezone");
+  const natalJD = Date.parse(resolved.utcDateStr + "T" + resolved.utcTimeStr + "Z") / 86400000 + 2440587.5;
+  const target = sunLongitude(natalJD);
+  const anniversary = dateToJD(returnYear, birth.getUTCMonth() + 1, birth.getUTCDate());
+  // A short bracket excludes the discontinuity at opposition. Signed residual
+  // stays continuous even for a return across 359.999° -> 0°.
+  const residual = (jd: number) => normalizeAngle(sunLongitude(jd) - target + 180) - 180;
+  let lo = anniversary - 7;
+  let hi = anniversary + 7;
+  if (!(residual(lo) <= 0 && residual(hi) >= 0)) throw new Error("Unbracketed solar return");
+  while (hi - lo > 1e-8) {
+    const mid = (lo + hi) / 2;
+    if (residual(mid) < 0) lo = mid;
+    else hi = mid;
+  }
+  const seconds = Math.round(((lo + hi) / 2 - 2440587.5) * 86400);
+  const date = new Date(seconds * 1000).toISOString();
+  const chart = chartAtJD(seconds / 86400 + 2440587.5, true, lat, lon);
+  validateSolarChart(chart, target);
+  return { year: returnYear, date, chart };
+}
 
-  const returnJD    = (lo + hi) / 2;
-  const returnDate  = jdToDate(returnJD);
-  // Return chart time is already in UTC — bypass local→UTC conversion
-  const returnChart = calcNatalChartUtc(
-    returnDate.toISOString().slice(0, 10),
-    `${returnDate.getUTCHours().toString().padStart(2,"0")}:${returnDate.getUTCMinutes().toString().padStart(2,"0")}`,
-    lat, lon
-  );
+// Keep the natal timezone and instant fixed. Only the observer moves.
+export function relocateSolarReturn(date: string, target: number, lat: number, lng: number) {
+  const chart = chartAtJD(Date.parse(date) / 86400000 + 2440587.5, true, lat, lng);
+  validateSolarChart(chart, target);
+  // Placidus cusps 1 and 10 come from the same Swiss Ephemeris call as the other houses.
+  const asc = chart.houses![0], mc = chart.houses![9];
+  chart.ascendant = longitudeToSign(asc);
+  chart.ascendantDegree = longitudeToDeg(asc);
+  chart.midheaven = longitudeToSign(mc);
+  chart.midheavenDegree = longitudeToDeg(mc);
+  return chart;
+}
 
-  return {
-    year:  returnYear,
-    date:  returnDate.toISOString().slice(0, 16),
-    chart: returnChart,
-  };
+export function validateSolarChart(chart: NatalChart, target: number): void {
+  const validation = validateNatalChart(chart, {}, "solar");
+  const sun = chart.planets.find(p => p.planet === "Солнце");
+  if (!validation.planetsValid || !validation.housesValid || !chart.houses || !sun ||
+      !["Меркурий", "Венера", "Марс", "Юпитер", "Сатурн", "Уран", "Нептун", "Плутон"]
+        .every(name => chart.planets.filter(p => p.planet === name).length === 1) ||
+      !(angularDiff(sun.longitude, target) <= 0.0001)) throw new Error("Invalid solar return");
+  for (const p of chart.planets) {
+    const limit = p.planet === "Меркурий" ? 29 : p.planet === "Венера" ? 48 : 180;
+    if (angularDiff(p.longitude, sun.longitude) > limit ||
+        p.house !== getPlanetHouse(p.longitude, chart.houses)) throw new Error("Invalid solar position");
+  }
+  const expected = calcAspects(chart.planets);
+  if (expected.length !== chart.aspects.length || expected.some((a, i) => {
+    const b = chart.aspects[i];
+    return a.planet1 !== b.planet1 || a.planet2 !== b.planet2 || a.aspect !== b.aspect || a.orb !== b.orb;
+  })) throw new Error("Invalid solar aspects");
 }
 
 // ─── Secondary Progressions ───────────────────────────────────────────────────
@@ -815,12 +845,16 @@ function calcNatalChartUtc(
 
   const jd = dateToJD(year, month, day, hour, minute);
 
+  return chartAtJD(jd, Boolean(timeStr), lat, lon);
+}
+
+function chartAtJD(jd: number, hasTime: boolean, lat: number | null, lon: number | null): NatalChart {
   let houses:      number[] | null      = null;
   let ascLon:      number   | null      = null;
   let mcLon:       number   | null      = null;
   let houseRulers: Record<number, Planet> = {};
 
-  if (lat !== null && lon !== null && timeStr) {
+  if (lat !== null && lon !== null && hasTime) {
     ascLon      = calcAscendant(jd, lat, lon);
     mcLon       = calcMidheaven(jd, lon);
     houses      = calcPlacidusHouses(jd, lat, lon);
@@ -917,10 +951,10 @@ export const PLANET_SYMBOL: Record<string, string> = {
   "Южный Узел":    "☋",
 };
 
-function fmtP(p: PlanetPosition): string {
+function fmtP(p: PlanetPosition, houseKind?: "натальный" | "солярный"): string {
   const sym  = PLANET_SYMBOL[p.planet] ?? "";
   const ret  = p.retrograde ? " ℞" : "";
-  const h    = p.house ? ` (${p.house} дом)` : "";
+  const h    = p.house ? ` (${houseKind ? `${houseKind} ` : ""}${p.house} дом)` : "";
   const dig  = p.dignity ? ` [${p.dignity}]` : "";
   return `${sym} ${p.planet}: ${p.sign} ${p.degree}°${p.minute}'${ret}${h}${dig}`;
 }
@@ -1067,8 +1101,9 @@ function calcAdvancedFeatures(chart: NatalChart): AdvancedFeatures {
   return { partOfFortune, elementBalance, modalBalance, mutualReceptions, criticalDegrees, finalDispositor, dispositorChain, fixedStarConj };
 }
 
-export function formatNatalForPrompt(chart: NatalChart, options?: { omitHouses?: boolean }): string {
+export function formatNatalForPrompt(chart: NatalChart, options?: { omitHouses?: boolean; houseKind?: "натальный" }): string {
   const omitHouses = options?.omitHouses ?? false;
+  const houseKind = options?.houseKind;
   const lines: string[] = ["=== НАТАЛЬНАЯ КАРТА ==="];
 
   lines.push(`\nТриада:`);
@@ -1078,7 +1113,7 @@ export function formatNatalForPrompt(chart: NatalChart, options?: { omitHouses?:
   if (!omitHouses && chart.midheaven) lines.push(`  MC: ${chart.midheaven} ${chart.midheavenDegree}°`);
 
   lines.push(`\nПланеты:`);
-  for (const p of chart.planets) lines.push(`  ${omitHouses ? fmtPNoHouse(p) : fmtP(p)}`);
+  for (const p of chart.planets) lines.push(`  ${omitHouses ? fmtPNoHouse(p) : fmtP(p, houseKind)}`);
 
   const moonP = chart.moonPhase;
   lines.push(`\nФаза Луны: ${moonP.emoji} ${moonP.name} (элонгация ${moonP.elongation}°)`);
@@ -1256,12 +1291,67 @@ export function formatSolarReturnForPrompt(sr: SolarReturn): string {
   lines.push(`\nСолярный Асцендент: ${sr.chart.ascendant ?? "не рассчитан"}`);
   lines.push(`Солярный МС: ${sr.chart.midheaven ?? "не рассчитан"}`);
   lines.push(`\nПланеты в солярной карте:`);
-  for (const p of sr.chart.planets.slice(0, 10)) lines.push(`  ${fmtP(p)}`);
+  for (const p of sr.chart.planets.slice(0, 10)) lines.push(`  ${fmtP(p, "солярный")}`);
+  for (const p of sr.chart.planets.filter((item) => item.planet === "Северный Узел" || item.planet === "Южный Узел"))
+    lines.push(`  ${fmtP(p, "солярный")}`);
+  lines.push("Аспекты соляра (орб в градусах, без дат транзитов):");
+  const shown = new Set(sr.chart.planets.slice(0, 10).map(p => p.planet));
+  for (const a of sr.chart.aspects) {
+    if (shown.has(a.planet1) && shown.has(a.planet2))
+      lines.push(`${a.planet1} — ${a.aspect} — ${a.planet2} (${a.orb}°)`);
+  }
   if (sr.chart.aspectPatterns.length > 0) {
     lines.push(`\nФигуры в солярной карте:`);
     for (const pat of sr.chart.aspectPatterns) {
       lines.push(`  ★ ${pat.type}: ${pat.planets.join(", ")}`);
     }
+  }
+  if (sr.chart.houses && Object.keys(sr.chart.houseRulers).length > 0) {
+    const place = (name?: Planet) => {
+      const body = sr.chart.planets.find((p) => p.planet === name);
+      return body ? `${body.sign} ${body.degree}°, солярный ${body.house} дом` : "положение не рассчитано";
+    };
+    const ascRuler = sr.chart.houseRulers[1];
+    lines.push(`\nУправитель ASC соляра: ${ascRuler} — ${place(ascRuler)}`);
+    lines.push(`Управители ключевых домов:`);
+    for (const house of [1, 4, 7, 10]) {
+      const ruler = sr.chart.houseRulers[house];
+      lines.push(`  ${house} дом → ${ruler}: ${place(ruler)}`);
+    }
+    lines.push(`\nКуспиды домов соляра (знак куспида → управитель):`);
+    for (let h = 0; h < 12; h++) {
+      const cusp = sr.chart.houses[h];
+      lines.push(`  H${h + 1}: ${longitudeToSign(cusp)} ${longitudeToDeg(cusp)}° → ${sr.chart.houseRulers[h + 1]}`);
+    }
+  }
+  lines.push(`\nСтеллиум — три и более планеты в одном знаке или в одном доме. Две планеты рядом — соединение, даже если рядом узел, Хирон или Лилит.`);
+  return lines.join("\n");
+}
+
+const OVERLAY_ASPECTS: AspectName[] = ["соединение", "оппозиция", "трин", "квадрат", "секстиль"];
+
+export function formatSolarNatalOverlayForPrompt(solar: NatalChart, natal: NatalChart): string {
+  const lines: string[] = ["=== НАЛОЖЕНИЕ СОЛЯРА НА НАТАЛ ==="];
+  lines.push("Солярное Солнце совпадает с натальным Солнцем: это одно и то же положение.");
+  lines.push("Натальный дом и солярный дом — разные сетки. Одинаковый номер дома в двух картах не означает наложение.");
+  lines.push("«Попадает на», соединение и наложение пиши только если аспект есть в списке ниже.");
+
+  if (solar.houses) {
+    lines.push("\nНатальные планеты в домах соляра:");
+    for (const p of natal.planets) {
+      const solarHouse = getPlanetHouse(p.longitude, solar.houses);
+      const natalHouse = p.house != null ? `натальный ${p.house} дом → ` : "";
+      lines.push(`  ${p.planet}: ${natalHouse}солярный ${solarHouse} дом`);
+    }
+  }
+
+  const aspects = calcSynastry(solar, natal).aspects
+    .filter((aspect) => OVERLAY_ASPECTS.includes(aspect.aspect))
+    .slice(0, 30);
+  lines.push("\nАспекты соляра к наталу:");
+  if (aspects.length === 0) lines.push("  мажорных аспектов нет");
+  for (const aspect of aspects) {
+    lines.push(`  соляр.${aspect.planet1} ${aspect.aspect} натал.${aspect.planet2} (${aspect.orb}°)`);
   }
   return lines.join("\n");
 }

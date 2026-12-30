@@ -114,11 +114,11 @@ export async function meteredClaudeMessage(feature: Exclude<ModelFeature, "chat"
   }
 }
 
-export async function* meteredClaudeStream(params: ClaudeStream, retry: number) {
+export async function* meteredClaudeStream(params: ClaudeStream, retry: number, signal?: AbortSignal) {
   const meter = new ModelMeter("chat", params.model, retry > 0);
   let failed = true;
   try {
-    const stream = anthropic.withOptions({ fetch: meter.fetch }).messages.stream(params);
+    const stream = anthropic.withOptions({ fetch: meter.fetch }).messages.stream(params, { signal });
     for await (const event of stream) {
       if (event.type === "message_start") meter.observe(event.message, true);
       if (event.type === "message_delta" || event.type === "message_stop") meter.observe(event);
@@ -130,7 +130,7 @@ export async function* meteredClaudeStream(params: ClaudeStream, retry: number) 
   }
 }
 
-export async function* meteredOpenAIStream(params: OpenAIStream, retry: number) {
+export async function* meteredOpenAIStream(params: OpenAIStream, retry: number, signal?: AbortSignal) {
   const { openai } = await import("@workspace/integrations-openai-ai-server");
   const meter = new ModelMeter("chat", params.model, retry > 0, "openai");
   let failed = true;
@@ -138,7 +138,7 @@ export async function* meteredOpenAIStream(params: OpenAIStream, retry: number) 
     const stream = await openai.withOptions({ fetch: meter.fetch }).chat.completions.create({
       ...params,
       stream_options: { ...params.stream_options, include_usage: true },
-    });
+    }, { signal });
     for await (const chunk of stream) {
       meter.observe(chunk);
       yield chunk;

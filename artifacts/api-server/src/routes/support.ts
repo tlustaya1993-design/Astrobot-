@@ -210,7 +210,7 @@ router.get("/tickets", async (req, res) => {
   try {
     const database = requireDb();
     const sessionId = req.sessionId;
-    if (!sessionId) return res.status(401).json({ error: "session required" });
+    if (!sessionId) return void res.status(401).json({ error: "session required" });
 
     const rows = await database
       .select({
@@ -238,10 +238,10 @@ router.get("/tickets/:id", async (req, res) => {
   try {
     const database = requireDb();
     const sessionId = req.sessionId;
-    if (!sessionId) return res.status(401).json({ error: "session required" });
+    if (!sessionId) return void res.status(401).json({ error: "session required" });
 
     const id = Number(req.params.id);
-    if (!Number.isFinite(id)) return res.status(400).json({ error: "invalid id" });
+    if (!Number.isFinite(id)) return void res.status(400).json({ error: "invalid id" });
 
     const [ticket] = await database
       .select()
@@ -249,7 +249,7 @@ router.get("/tickets/:id", async (req, res) => {
       .where(and(eq(supportTickets.id, id), eq(supportTickets.sessionId, sessionId)))
       .limit(1);
 
-    if (!ticket) return res.status(404).json({ error: "not found" });
+    if (!ticket) return void res.status(404).json({ error: "not found" });
 
     const messages = await database
       .select()
@@ -268,7 +268,7 @@ router.post("/tickets", async (req, res) => {
   try {
     const database = requireDb();
     const sessionId = req.sessionId;
-    if (!sessionId) return res.status(401).json({ error: "session required" });
+    if (!sessionId) return void res.status(401).json({ error: "session required" });
 
     const body = req.body as {
       description?: string;
@@ -283,7 +283,7 @@ router.post("/tickets", async (req, res) => {
     };
 
     const description = String(body.description || "").trim();
-    if (!description) return res.status(400).json({ error: "description required" });
+    if (!description) return void res.status(400).json({ error: "description required" });
 
     const expectedBehavior = String(
       body.expectedBehavior || body.expected_behavior || "",
@@ -398,17 +398,17 @@ router.post("/tickets/:id/retry-intake", async (req, res) => {
   try {
     const database = requireDb();
     const sessionId = req.sessionId;
-    if (!sessionId) return res.status(401).json({ error: "session required" });
+    if (!sessionId) return void res.status(401).json({ error: "session required" });
 
     const id = Number(req.params.id);
-    if (!Number.isFinite(id)) return res.status(400).json({ error: "invalid id" });
+    if (!Number.isFinite(id)) return void res.status(400).json({ error: "invalid id" });
 
     const [ticket] = await database
       .select()
       .from(supportTickets)
       .where(and(eq(supportTickets.id, id), eq(supportTickets.sessionId, sessionId)))
       .limit(1);
-    if (!ticket) return res.status(404).json({ error: "not found" });
+    if (!ticket) return void res.status(404).json({ error: "not found" });
 
     if (!isIntakePending(ticket)) {
       res.status(200).json({
@@ -450,20 +450,20 @@ router.post("/tickets/:id/messages", async (req, res) => {
   try {
     const database = requireDb();
     const sessionId = req.sessionId;
-    if (!sessionId) return res.status(401).json({ error: "session required" });
+    if (!sessionId) return void res.status(401).json({ error: "session required" });
 
     const id = Number(req.params.id);
-    if (!Number.isFinite(id)) return res.status(400).json({ error: "invalid id" });
+    if (!Number.isFinite(id)) return void res.status(400).json({ error: "invalid id" });
 
     const content = String((req.body as { content?: string }).content || "").trim();
-    if (!content) return res.status(400).json({ error: "content required" });
+    if (!content) return void res.status(400).json({ error: "content required" });
 
     const [ticket] = await database
       .select()
       .from(supportTickets)
       .where(and(eq(supportTickets.id, id), eq(supportTickets.sessionId, sessionId)))
       .limit(1);
-    if (!ticket) return res.status(404).json({ error: "not found" });
+    if (!ticket) return void res.status(404).json({ error: "not found" });
 
     const [message] = await database
       .insert(supportMessages)
@@ -517,7 +517,7 @@ router.post("/tickets/:id/messages", async (req, res) => {
 
 /** n8n → app: owner message from Telegram Manual (client) bridge */
 router.post("/internal/owner-message", async (req, res) => {
-  if (!bridgeAuthorized(req)) return res.status(401).json({ error: "unauthorized" });
+  if (!bridgeAuthorized(req)) return void res.status(401).json({ error: "unauthorized" });
 
   try {
     const database = requireDb();
@@ -530,7 +530,7 @@ router.post("/internal/owner-message", async (req, res) => {
       status?: string;
     };
     const content = String(body.content || "").trim();
-    if (!content) return res.status(400).json({ error: "content required" });
+    if (!content) return void res.status(400).json({ error: "content required" });
 
     let ticket =
       body.app_ticket_id != null
@@ -572,7 +572,7 @@ router.post("/internal/owner-message", async (req, res) => {
       }
     }
 
-    if (!ticket) return res.status(404).json({ error: "ticket not found" });
+    if (!ticket) return void res.status(404).json({ error: "ticket not found" });
 
     const [message] = await database
       .insert(supportMessages)
@@ -607,7 +607,7 @@ router.post("/internal/owner-message", async (req, res) => {
 
 /** n8n → app: sync status / open bridge */
 router.post("/internal/status", async (req, res) => {
-  if (!bridgeAuthorized(req)) return res.status(401).json({ error: "unauthorized" });
+  if (!bridgeAuthorized(req)) return void res.status(401).json({ error: "unauthorized" });
 
   try {
     const database = requireDb();
@@ -650,7 +650,7 @@ router.post("/internal/status", async (req, res) => {
       )[0];
     }
 
-    if (!ticket) return res.status(404).json({ error: "ticket not found" });
+    if (!ticket) return void res.status(404).json({ error: "ticket not found" });
 
     const status = String(body.status || ticket.status);
     const bridgeOpen =

@@ -1,3 +1,5 @@
+import type { SolarPlace } from "@/components/SolarCityCard";
+import { beginChatRequest } from "@/lib/chat-request";
 import React, { createContext, useCallback, useContext, useState } from "react";
 import { useLocation } from "wouter";
 import { useQueryClient } from "@tanstack/react-query";
@@ -107,6 +109,8 @@ type ChatStreamContextValue = {
     contactId?: number | null,
     contactExtendedMode?: boolean,
     routeConversationId?: number,
+    solar?: { deliveryId: string; place?: SolarPlace; answer?: string; year?: number },
+    waitSolar?: boolean,
   ) => Promise<number | undefined>;
   clearLocalMessages: () => void;
   removeLocalMessages: (ids: number[]) => void;
@@ -131,10 +135,13 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
     contactId?: number | null,
     contactExtendedMode?: boolean,
     routeConversationId?: number,
+    solar?: { deliveryId: string; place?: SolarPlace; answer?: string; year?: number },
+    waitSolar = false,
   ) => {
     const sessionId = getSessionId();
     let targetId = routeConversationId;
     const streamingAssistantId = -Date.now();
+    const solarWait = waitSolar || !!solar || /соляр/i.test(content);
 
     const tempUserMsg: OpenaiMessage = {
       id: Date.now(),
@@ -143,17 +150,19 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
       content,
       createdAt: new Date().toISOString(),
     };
-    const tempAssistantMsg: OpenaiMessage = {
+    const tempAssistantMsg: OpenaiMessage & { method?: string } = {
       id: streamingAssistantId,
       conversationId: targetId || 0,
       role: "assistant",
       content: "",
       createdAt: new Date().toISOString(),
+      ...(solarWait ? { method: "solar" } : {}),
     };
     setLocalMessages((prev) => [...prev, tempUserMsg, tempAssistantMsg]);
     setIsStreaming(true);
     setStreamingConversationId(targetId ?? null);
 
+    let delivery: Awaited<ReturnType<typeof beginChatRequest>> | undefined;
     let hadSendError = false;
     let requestTimeout: ReturnType<typeof setTimeout> | null = null;
     const controller = new AbortController();
@@ -168,7 +177,15 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
     try {
       if (!targetId) {
         const conv = await createOpenaiConversation(
-          { firstMessage: content },
+          {
+            firstMessage: content,
+            ...(contactId != null
+              ? { contactId, contactExtendedMode: Boolean(contactExtendedMode) }
+              : {}),
+          } as Parameters<typeof createOpenaiConversation>[0] & {
+            contactId?: number;
+            contactExtendedMode?: boolean;
+          },
           { headers: getAuthHeaders() },
         );
         targetId = conv.id;
@@ -189,10 +206,17 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
         sessionId,
         contactExtendedMode: Boolean(contactExtendedMode),
       };
-      if (contactId != null) {
-        body.contactId = contactId;
-      }
+      // null explicitly selects self. Older clients may omit the field.
+      body.contactId = contactId ?? null;
 
+      if (solar) {
+        body.solarReply = solar.deliveryId;
+        body.solarPlace = solar.place;
+        body.solarAnswer = solar.answer;
+        if (solar.year != null) body.solarYear = solar.year;
+      }
+      delivery = solar ? { id: solar.deliveryId, finish() {} } : await beginChatRequest(sessionId, targetId, body);
+      body.requestId = delivery.id;
       let res!: Response;
       let htmlRetryCount = 0;
       const MAX_HTML_RETRIES = 2;
@@ -209,7 +233,15 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
         });
         clearRequestTimeout();
 
+        if (res.status === 202) {
+          delivery.finish();
+          setLocalMessages(prev => prev.filter(m => m.id !== streamingAssistantId));
+          await queryClient.invalidateQueries({ queryKey: getGetOpenaiConversationQueryKey(targetId) });
+          queryClient.invalidateQueries({ queryKey: getListOpenaiConversationsQueryKey() });
+          return targetId;
+        }
         if (!res.ok) {
+          if (res.status >= 400 && res.status < 500 && res.status !== 409) delivery.finish();
           const raw = await res.text();
           const isHtml = raw.trimStart().startsWith("<!");
 
@@ -309,6 +341,7 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
       }
       const decoder = new TextDecoder();
       let assistantMsg = "";
+      let solarHeader: unknown;
       let streamError: string | null = null;
       let sseBuffer = "";
 
@@ -326,6 +359,7 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
         commitMsg(assistantMsg);
       };
 
+      let receivedDone = false;
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -340,6 +374,17 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
             if (!dataStr || dataStr === "[DONE]") continue;
             try {
               const data = JSON.parse(dataStr);
+              if (data.method || data.solarHeader || data.phase === "checking") {
+                if (data.solarHeader) solarHeader = data.solarHeader;
+                setLocalMessages((prev) =>
+                  prev.map((m) => (m.id === streamingAssistantId ? {
+                    ...m,
+                    ...(solarHeader ? { solarHeader } : {}),
+                    ...(data.method ? { method: data.method } : {}),
+                    ...(data.phase === "checking" ? { checking: true } : {}),
+                  } : m)),
+                );
+              }
               if (data.content) {
                 pendingContent += data.content;
                 if (shouldFlushNow(pendingContent)) {
@@ -357,14 +402,14 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
                   typeof data.error === "string" ? data.error : "Generation failed";
                 break;
               }
-              if (data.done) break;
+              if (data.done) { receivedDone = true; break; }
             } catch {
               /* ignore malformed SSE chunks */
             }
           }
         }
 
-        if (streamError) break;
+        if (streamError || receivedDone) break;
       }
 
       if (flushTimer) {
@@ -373,11 +418,19 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
       }
       flushPending();
       commitMsg(assistantMsg);
+      if (solarHeader) {
+        setLocalMessages((prev) =>
+          prev.map((m) => (m.id === streamingAssistantId ? { ...m, solarHeader } : m)),
+        );
+      }
 
       if (streamError) {
+        delivery.finish();
         throw new Error(streamError);
       }
 
+      if (!receivedDone) throw new Error("Соединение прервано. Ответ не завершён.");
+      delivery.finish();
       setFailureCount(0);
       recordChatAiSuccess(getSessionId());
       queryClient.invalidateQueries({ queryKey: getGetOpenaiConversationQueryKey(targetId) });
@@ -389,6 +442,19 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
         typeof (error as { code?: unknown })?.code === "number"
           ? (error as { code: number }).code
           : undefined;
+      if (targetId && delivery) {
+        const key = getGetOpenaiConversationQueryKey(targetId);
+        await queryClient.invalidateQueries({ queryKey: key });
+        const saved = queryClient.getQueryData<{ messages: { requestId?: string; status?: string; role: string }[] }>(key)
+          ?.messages.find(m => m.requestId === delivery?.id && m.role === "user");
+        if (saved?.status === "failed") delivery.finish();
+        if (saved?.status && saved.status !== "failed") {
+          if (saved.status !== "pending") delivery.finish();
+          setLocalMessages(prev => prev.filter(m => m.id !== streamingAssistantId && m.id !== tempUserMsg.id));
+          queryClient.invalidateQueries({ queryKey: getGetMeQueryKey() });
+          return targetId;
+        }
+      }
       const message = userFacingChatError(error);
       const isRateLimit = errorCode === 429;
       const noPrefix = isRateLimit || errorCode === 413 || errorCode === 500;

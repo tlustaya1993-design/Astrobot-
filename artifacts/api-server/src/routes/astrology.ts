@@ -89,9 +89,15 @@ router.get("/solar-return", async (req, res) => {
   if (!result) { res.status(400).json({ error: "Birth date not set" }); return; }
 
   const { user } = result;
-  const lat  = user.birthLat ? parseFloat(String(user.birthLat)) : null;
-  const lon  = user.birthLng ? parseFloat(String(user.birthLng)) : null;
-  const year = yearParam ? parseInt(yearParam) : new Date().getFullYear();
+  const lat = user.birthLat == null ? null : Number(user.birthLat);
+  const lon = user.birthLng == null ? null : Number(user.birthLng);
+  const year = yearParam === undefined ? new Date().getUTCFullYear() : Number(yearParam);
+  if (user.birthTimeUnknown || !user.birthTime || lat == null || lon == null ||
+      (yearParam !== undefined && (typeof yearParam !== "string" || !/^\d{4}$/.test(yearParam))) ||
+      year < 1000 || year > 9998) {
+    res.status(400).json({ error: "Valid year, birth time and location required" });
+    return;
+  }
 
   try {
     const sr = calcSolarReturn(user.birthDate!, user.birthTime ?? null, lat, lon, year);

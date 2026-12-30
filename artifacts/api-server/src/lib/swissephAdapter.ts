@@ -7,7 +7,7 @@
  * and the route layer returns a controlled error to the client.
  */
 
-import { createRequire, type NodeRequire } from "module";
+import { createRequire } from "module";
 import path from "path";
 import fs from "fs";
 import { execSync } from "child_process";
@@ -24,11 +24,11 @@ function requireBaseForCreateRequire(): string {
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-let _require: NodeRequire | null = null;
+let _require: NodeJS.Require | null = null;
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 let _swe: any = null;
 
-function findEphePath(req: NodeRequire): string | null {
+function findEphePath(req: NodeJS.Require): string | null {
   const candidates: string[] = [];
   try {
     candidates.push(
@@ -58,7 +58,10 @@ try {
   _swe = _require("swisseph-v2");
   const ephePath = findEphePath(_require);
   if (!ephePath) throw new Error("bundled ephe/ files not found");
-  _swe.swe_set_ephe_path(ephePath);
+  // The Windows native library opens narrow paths. Avoid a non-ASCII home directory.
+  const relative = path.relative(process.cwd(), ephePath);
+  _swe.swe_set_ephe_path(process.platform === "win32" && /[^\x00-\x7f]/.test(ephePath)
+    && relative && !/[^\x00-\x7f]/.test(relative) ? relative : ephePath);
   SWE_AVAILABLE = true;
   console.info("[SwissEph] ✅  loaded successfully — sub-arcsecond precision active");
 } catch (err) {

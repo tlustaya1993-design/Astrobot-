@@ -58,7 +58,7 @@ export async function fetchFollowUpChipsFromApi(params: {
         body: JSON.stringify({
           userText: body.userText,
           assistantText: body.assistantText,
-          contactId: body.contactId ?? undefined,
+          contactId: body.contactId ?? null,
           contactExtendedMode: body.contactExtendedMode,
           messageId: body.messageId ?? undefined,
         }),

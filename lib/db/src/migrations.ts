@@ -3,7 +3,7 @@ import { ensureBootstrapSchema, listPublicTables } from "./bootstrap-schema.js";
 
 let migrationsReady: Promise<void> | null = null;
 
-async function applySchemaPatches(pool: Pool): Promise<void> {
+async function applySchemaPatches(pool: Pick<Pool, "query">): Promise<void> {
   // Legacy DBs: tables created by older drizzle-kit push may miss newer columns.
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS email text`);
   await pool.query(`ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash text`);
@@ -117,6 +117,9 @@ async function applySchemaPatches(pool: Pool): Promise<void> {
     ALTER TABLE conversations
     ADD COLUMN IF NOT EXISTS last_hook_topic text
   `);
+  await pool.query("ALTER TABLE messages ADD COLUMN IF NOT EXISTS chat_context jsonb");
+  await pool.query(`CREATE INDEX IF NOT EXISTS messages_pending_idx ON messages (id)
+    WHERE role = 'user' AND chat_context->>'status' = 'pending'`);
   await pool.query(`
     ALTER TABLE messages
     ADD COLUMN IF NOT EXISTS message_type text DEFAULT 'chat'
@@ -233,23 +236,39 @@ async function applySchemaPatches(pool: Pool): Promise<void> {
   )`);
 }
 
+async function migrateSchema(pool: Pick<Pool, "query">): Promise<void> {
+  const before = await listPublicTables(pool);
+  const hadUsers = before.includes("users");
+
+  await ensureBootstrapSchema(pool);
+
+  const afterBootstrap = await listPublicTables(pool);
+  if (!hadUsers && afterBootstrap.includes("users")) {
+    console.info(
+      "[db] Bootstrap schema created on empty database",
+      JSON.stringify({ tables: afterBootstrap }),
+    );
+  }
+
+  await applySchemaPatches(pool);
+}
+
 export async function runDbMigrations(pool: Pool): Promise<void> {
   if (!migrationsReady) {
     migrationsReady = (async () => {
-      const before = await listPublicTables(pool);
-      const hadUsers = before.includes("users");
-
-      await ensureBootstrapSchema(pool);
-
-      const afterBootstrap = await listPublicTables(pool);
-      if (!hadUsers && afterBootstrap.includes("users")) {
-        console.info(
-          "[db] Bootstrap schema created on empty database",
-          JSON.stringify({ tables: afterBootstrap }),
-        );
+      // Embedded test databases have one connection and no pool checkout.
+      if (typeof pool.connect !== "function") return migrateSchema(pool);
+      // Pin the entire run to one session. Destroying this one-off connection
+      // releases the advisory lock even when a DDL statement fails. No long
+      // transaction holding table locks throughout the whole bootstrap.
+      const client = await pool.connect();
+      try {
+        await client.query("SET lock_timeout = '20s'");
+        await client.query("SELECT pg_advisory_lock(hashtextextended('astrobot.schema', 0))");
+        await migrateSchema(client);
+      } finally {
+        client.release(true);
       }
-
-      await applySchemaPatches(pool);
     })().catch((error) => {
       migrationsReady = null;
       throw error;
