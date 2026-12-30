@@ -489,6 +489,10 @@ it("restores a free city card, resumes the original once and scopes the result t
   const contact = JSON.parse(await send(id,"Соляр 2030",partner.id));
   expect(contact.prompt).toContain("Тест");
   expect(contact.solarCard.home).toBeUndefined();
+  const repeated = JSON.parse(await send(id,"Соляр 2030",null));
+  expect(repeated.prompt).toContain("Тест");
+  expect(repeated.solarCard.original).toBe("Соляр 2030");
+  expect((await db.select().from(conversations).where(eq(conversations.id, id)))[0]?.contactId).toBe(partner.id);
   const date = JSON.parse(await send(id,"Соляр 2027 в Токио",partner.id));
   expect(date.solarCard.confirmDate).toContain("17.11.2027");
   const before = await ledger();

@@ -177,7 +177,15 @@ export function ChatStreamProvider({ children }: { children: React.ReactNode }) 
     try {
       if (!targetId) {
         const conv = await createOpenaiConversation(
-          { firstMessage: content },
+          {
+            firstMessage: content,
+            ...(contactId != null
+              ? { contactId, contactExtendedMode: Boolean(contactExtendedMode) }
+              : {}),
+          } as Parameters<typeof createOpenaiConversation>[0] & {
+            contactId?: number;
+            contactExtendedMode?: boolean;
+          },
           { headers: getAuthHeaders() },
         );
         targetId = conv.id;

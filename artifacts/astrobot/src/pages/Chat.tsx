@@ -544,25 +544,25 @@ export default function Chat() {
   // Do not clear local stream state on navigation — fetch continues; filter by conversationId above.
 
   const lastSyncedConversationId = useRef<number | undefined>(undefined);
+  const lastBoundContactId = useRef<number | null>(null);
   useEffect(() => {
     if (!conversationId) {
       lastSyncedConversationId.current = undefined;
+      lastBoundContactId.current = null;
     }
   }, [conversationId]);
 
   useEffect(() => {
-    if (!conversationId || !conversation) return;
-    if (lastSyncedConversationId.current === conversationId) return;
+    if (!conversationId || !conversation || conversation.id !== conversationId) return;
+    const bound = conversation.contactId != null && conversation.contactId > 0 ? conversation.contactId : null;
+    const opened = lastSyncedConversationId.current !== conversationId;
+    const attached = bound != null && lastBoundContactId.current !== bound;
     lastSyncedConversationId.current = conversationId;
-    if (conversation.contactId != null && conversation.contactId > 0) {
-      setSelectedContactId(conversation.contactId);
-    } else {
-      setSelectedContactId(null);
-    }
+    lastBoundContactId.current = bound;
+    if (!opened && !attached) return;
+    setSelectedContactId(bound);
     setContactExtendedMode(Boolean(conversation.contactExtendedMode));
-    if (conversation.contactId != null && conversation.contactId > 0) {
-      saveContactExtendedMode(conversation.contactId, Boolean(conversation.contactExtendedMode));
-    }
+    if (bound != null) saveContactExtendedMode(bound, Boolean(conversation.contactExtendedMode));
   }, [conversationId, conversation]);
 
   const persistContactExtendedMode = useCallback(
@@ -1026,7 +1026,10 @@ export default function Chat() {
   const availableRequests = getAvailableRequests(quotaProfile);
   const nextRequestCost = getRequestCost(inputValue, selectedContactId, contactExtendedMode);
   const pendingCity = conversation?.messages.at(-1) as (Delivery & { solarCard?: CityPrompt }) | undefined;
-  const cityCard = pendingCity?.subject === (selectedContactId == null ? "subject:self" : "subject:contact:" + selectedContactId)
+  const viewContactId = selectedContactId ?? (
+    conversation?.contactId != null && conversation.contactId > 0 ? conversation.contactId : null
+  );
+  const cityCard = pendingCity?.subject === (viewContactId == null ? "subject:self" : "subject:contact:" + viewContactId)
     ? pendingCity.solarCard : undefined;
   const solarCardKey = cityCard ? `${cityCard.deliveryId}:${cityCard.selectedYear ?? ""}:${cityCard.step ?? "city"}:${cityCard.confirmDate ?? ""}` : "";
   const scrolledSolarCard = useRef("");
