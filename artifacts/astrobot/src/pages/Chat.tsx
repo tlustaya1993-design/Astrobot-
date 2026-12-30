@@ -297,6 +297,8 @@ function alignScrollAfterUserSend(
 }
 
 
+const SOLAR_WAIT_MARKS = ["✦", "✧", "⋆", "✶", "★", "☆", "☺"];
+
 function solarProgressLabel(seconds: number, checking: boolean) {
   if (checking) return "Проверяю точность ответа…";
   if (seconds < 5) return "Рассчитываю карту соляра…";
@@ -305,19 +307,29 @@ function solarProgressLabel(seconds: number, checking: boolean) {
   return "Собираю персональный прогноз…";
 }
 
-function AnswerProgress({ solar = false, checking = false }: { solar?: boolean; checking?: boolean }) {
+export function AnswerProgress({ solar = false, checking = false }: { solar?: boolean; checking?: boolean }) {
+  const reduceMotion = useReducedMotion() ?? false;
   const [seconds, setSeconds] = useState(0);
+  const [mark, setMark] = useState(0);
   useEffect(() => {
     const start = Date.now();
     const timer = setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
-    return () => clearInterval(timer);
-  }, []);
+    const sparkle = solar && !reduceMotion
+      ? setInterval(() => setMark((n) => (n + 1) % SOLAR_WAIT_MARKS.length), 420)
+      : undefined;
+    return () => {
+      clearInterval(timer);
+      if (sparkle) clearInterval(sparkle);
+    };
+  }, [solar, reduceMotion]);
   const label = solar
     ? solarProgressLabel(seconds, checking)
     : seconds < 15 ? "Готовлю ответ" : "Покажу ответ после проверки";
   return <span className="text-sm text-muted-foreground">
     <span role="status">{label}</span>
-    <span aria-hidden="true"> · {seconds} с</span>
+    {solar
+      ? <span aria-hidden="true"> {SOLAR_WAIT_MARKS[reduceMotion ? 0 : mark]}</span>
+      : <span aria-hidden="true"> · {seconds} с</span>}
   </span>;
 }
 

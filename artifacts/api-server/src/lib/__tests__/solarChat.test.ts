@@ -255,7 +255,7 @@ it("refunds once on invalid content, interruptions, output limits, empty and uns
       );
     output.text = text;
     output.finish = finish;
-    const result = await send(chat.id, "Соляр 2027", null);
+    const result = await send(chat.id, "Соляр 2027 в Лондоне", null);
     expect(result).toContain('"error"');
     expect(result).not.toContain('"done":true');
     if (text) expect(result.includes(text)).toBe(false);
@@ -356,7 +356,20 @@ it("keeps the onboarding profile and free allowance through registration and a f
     });
   output.text = "Давайте уточним приоритеты.";
   output.finish = "stop";
-  const continued = await send(dialog.id, "Расскажи подробнее", null);
+  let continued = await send(dialog.id, "Расскажи подробнее", null);
+  if (continued.includes("solarCard")) {
+    const asked = JSON.parse(continued);
+    continued = await send(dialog.id, "Лондон", null, undefined, false, {
+      solarReply: asked.solarCard.deliveryId,
+      solarPlace: { label: "Лондон", lat: 51.5074, lng: -0.1278 },
+    });
+    if (continued.includes("solarCard")) {
+      const confirm = JSON.parse(continued);
+      continued = await send(dialog.id, "Да", null, undefined, false, {
+        solarReply: confirm.solarCard.deliveryId,
+      });
+    }
+  }
   expect(continued).toContain('"done":true');
   expect(continued).toContain('"method":"solar"');
   expect(continued).toContain('"phase":"checking"');
@@ -374,12 +387,12 @@ it("checks Claude output and requires a complete terminal event", async () => {
   try {
     output.finish = "end_turn";
     output.text = "Солнце в Тельце";
-    expect(await send(chat.id, "Соляр 2027", null)).toContain('"error"');
+    expect(await send(chat.id, "Соляр 2027 в Лондоне", null)).toContain('"error"');
     output.text = "Обсудим варианты.";
     output.finish = "max_tokens";
-    expect(await send(chat.id, "Соляр 2027", null)).toContain('"error"');
+    expect(await send(chat.id, "Соляр 2027 в Лондоне", null)).toContain('"error"');
     output.finish = "end_turn";
-    expect(await send(chat.id, "Соляр 2027", null)).toContain('"done":true');
+    expect(await send(chat.id, "Соляр 2027 в Лондоне", null)).toContain('"done":true');
     const rows = await db.select().from(messages).where(eq(messages.conversationId, chat.id));
     expect(rows.filter((m) => m.role === "assistant")).toHaveLength(1);
   } finally {
@@ -458,7 +471,9 @@ it("restores a free city card, resumes the original once and scopes the result t
   expect(await send(id,original,null,undefined,false,{solarReply:first.solarCard.deliveryId})).toContain("error");
   expect(await ledger()).toBe(start+1);
   expect(await account()).toMatchObject({...profile,requestsBalance:39,requestsUsed:51});
-  expect(await send(await create(),"Соляр 2030",null)).toContain('"done":true');
+  const fresh = JSON.parse(await send(await create(),"Соляр 2030",null));
+  expect(fresh.solarCard).toBeTruthy();
+  expect(fresh.solarCard.places?.some((place: {hint?:string; label:string}) => place.hint === "Прошлый соляр" && place.label === "Москва")).toBe(true);
   expect(await send(id,"Пересчитай соляр 2030 в Париже",null)).toContain('"done":true');
   expect(inputs.at(-1)).toContain("Париж, Франция");
   expect(inputs.at(-1)).toContain("Управитель ASC соляра");
@@ -538,7 +553,7 @@ it("relocates the solar header and houses when asked to recalculate for Moscow",
   const [chat] = await db.insert(conversations).values({ sessionId: "owner", title: "move-city" }).returning();
   output.text = "Обсудим, как этот год меняет работу, деньги и опору, без выдуманных положений.";
   expect(await send(chat.id, "Соляр 2027 в Лондоне", null)).toContain('"done":true');
-  const moved = await send(chat.id, "Пересчитай этот соляр для Москвы.", null);
+  const moved = await send(chat.id, "А теперь пересчитай по Москве", null);
   expect(moved).toContain('"done":true');
   expect(moved).toContain("Москва");
   expect(inputs.at(-1)).toContain("Москва, Россия");
@@ -546,6 +561,8 @@ it("relocates the solar header and houses when asked to recalculate for Moscow",
   const latest = (await db.select().from(messages).where(eq(messages.conversationId, chat.id)).orderBy(messages.id)).at(-1);
   expect(latest?.chatContext?.solarPlace).toMatchObject({ label: "Москва", lat: 55.7558, lng: 37.6173 });
   expect(latest?.chatContext?.solarHeader).toMatchObject({ place: "Москва, Россия", recalculated: true });
+  const again = await send(chat.id, "Пересчитай этот соляр для Москвы.", null);
+  expect(again).toContain('"done":true');
   const unknown = JSON.parse(await send(chat.id, "Пересчитай этот соляр для Атлантиды.", null));
   expect(unknown.solarCard).toBeTruthy();
   expect((await db.select().from(messages).where(eq(messages.conversationId, chat.id)).orderBy(messages.id)).at(-1)?.chatContext?.solarPlace?.label).not.toBe("Атлантида");

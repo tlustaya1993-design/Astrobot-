@@ -54,7 +54,10 @@ it("resolves only one city and rejects invalid selection data", () => {
   expect(textPlace("Встречу в Санкт-Петербурге")?.label).toBe("Санкт-Петербург");
   expect(textPlace("Пересчитай этот соляр для Москвы.")?.label).toBe("Москва");
   expect(textPlace("Пересчитай этот соляр на Москву.")?.label).toBe("Москва");
+  expect(textPlace("А теперь пересчитай по Москве")?.label).toBe("Москва");
+  expect(textPlace("а теперь пересчитай по мск")?.label).toBe("Москва");
   expect(textPlace("сменить город на Москву")?.label).toBe("Москва");
+  expect(textPlace("Не по Москве")).toBeUndefined();
   expect(textPlace("для Санкт-Петербурга")?.label).toBe("Санкт-Петербург");
   expect(textPlace("для Казани")?.label).toBe("Казань");
   expect(textPlace("В Сочи или в Москве")).toBeUndefined();
@@ -64,6 +67,8 @@ it("resolves only one city and rejects invalid selection data", () => {
   expect(textPlace("Не в Сочи")).toBeUndefined();
   expect(textPlace("Не для Москвы")).toBeUndefined();
   expect(asksSolarMove("Пересчитай этот соляр для Москвы.")).toBe(true);
+  expect(asksSolarMove("А теперь пересчитай по Москве")).toBe(true);
+  expect(asksSolarMove("а теперь пересчитай по мск")).toBe(true);
   expect(asksSolarMove("Пересчитай этот соляр.")).toBe(false);
   expect(homePlace([{content:"Живу в Казани"}])?.label).toBe("Казань");
   expect(rememberedPlaces([{content:"Живу в Казани"}], textPlace("Сочи", true)).map(place => [place.hint, place.label]))
