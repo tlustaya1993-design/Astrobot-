@@ -116,6 +116,14 @@ export function checkAnswer(text: string, facts: Evidence) {
       throw new UnverifiedAnswer("lunar");
     if (facts.period && /половин\S*\s+года|благоприятн\S*\s+период|сложн\S*\s+период|помесячн|по месяцам/i.test(line))
       throw new UnverifiedAnswer("solar_timing");
+    if (facts.period && /не могу рассчитать соляр|рассчитать соляр заранее|соляр заранее/i.test(line))
+      throw new UnverifiedAnswer("future_refusal");
+    if (
+      facts.period &&
+      +facts.period.asOf > Date.now() &&
+      /(?:сейчас|уже).{0,40}актив\S*\s+соляр|актив\S*\s+соляр\s+\d{4}/i.test(line)
+    )
+      throw new UnverifiedAnswer("future_as_current");
     if (
       facts.period &&
       /(?:могу|давай|предлагаю|хочешь|можешь|можно).{0,48}(?:точн\S*\s+транзит|календар\S*\s+событ|лунар|транзит\S*.{0,24}отдельн)|точн\S*\s+транзит\S*\s+года|транзит\S*.{0,40}(?:можешь|можно)\s+смотр/i.test(line)

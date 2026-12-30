@@ -19,7 +19,11 @@ const server = await createServer({
           import "/src/index.css";
           import {SolarCityCard} from "/src/components/SolarCityCard.tsx";
           const card = {original:"Соляр 2027",deliveryId:"demo",birth:{label:"Казань",lat:55.8,lng:49.1},
-            home:{label:"Москва",lat:55.75,lng:37.62}};
+            home:{label:"Москва",lat:55.75,lng:37.62},
+            places:[
+              {label:"Казань",lat:55.8,lng:49.1,hint:"Город рождения"},
+              {label:"Москва",lat:55.75,lng:37.62,hint:"Город проживания"},
+            ]};
           createRoot(document.querySelector("main")).render(React.createElement(SolarCityCard,{
             card, busy:false, question:"В каком городе ты планируешь встречать свой день рождения в 2027 году? Это важно для точности расчёта соляра.",
             onSelect: p=>window.choice=p
@@ -46,10 +50,13 @@ try {
     await submit.click();
     assert.equal(await page.evaluate(()=>window.choice.label),"Казань");
     await page.getByText("Город проживания").click();
-    await page.getByLabel("Пока не знаю").check();
     await submit.click();
-    assert.deepEqual(await page.evaluate(()=>[window.choice.label,window.choice.provisional]),["Москва",true]);
-    await page.getByPlaceholder("Другой город").fill("Сочи");
+    assert.deepEqual(await page.evaluate(()=>[window.choice.label,!!window.choice.provisional]),["Москва",false]);
+    assert.equal(await page.getByLabel("Пока не знаю").count(), 0);
+    assert.equal(await page.getByText("Место встречи соляра").count(), 1);
+    assert.equal(await page.getByText("Выберите город, в котором вы встретили или планируете встретить свой ДР. Если пока не знаете точно, укажите предполагаемый город.").count(), 1);
+    assert.equal(await page.getByText("Место встречи ДР влияет на расчёт соляра. При изменении города прогноз можно пересчитать.").count(), 1);
+    await page.getByPlaceholder("Выбрать город").fill("Сочи");
     assert(await submit.isDisabled());
     await page.getByText(/Сочи/).first().click();
     await submit.click();

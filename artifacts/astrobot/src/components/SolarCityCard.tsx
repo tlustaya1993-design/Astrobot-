@@ -23,12 +23,11 @@ export function SolarCityCard({ card, question, busy, onSelect, onPeriod }: {
   onSelect: (p: SolarPlace) => void; onPeriod: (year: number) => void;
 }) {
   const [place, setPlace] = useState(card.candidate);
-  const [unknown, setUnknown] = useState(!!(card.uncertain || card.candidate?.provisional));
   const [draft, setDraft] = useState("");
   const [mode, setMode] = useState(card.candidate ? "candidate" : "");
+  const provisional = !!(card.uncertain || card.candidate?.provisional);
   useEffect(() => {
     setPlace(card.candidate);
-    setUnknown(!!(card.uncertain || card.candidate?.provisional));
     setDraft("");
     setMode(card.candidate ? "candidate" : "");
   }, [card.deliveryId, card.selectedYear, card.candidate?.label, card.candidate?.lat, card.candidate?.lng, card.confirmDate, card.uncertain]);
@@ -39,8 +38,6 @@ export function SolarCityCard({ card, question, busy, onSelect, onPeriod }: {
   ];
   const periods = card.periods ?? [];
   const selectedYear = card.selectedYear ?? periods[0]?.year;
-  const cityPrompt = card.cityPrompt || question;
-  const unknownText = card.unknownLabel || (card.future ? "Пока не знаю" : "Не помню");
   return <div data-solar-card className="mx-auto w-full max-w-lg min-w-0">
     <fieldset disabled={busy} className="min-w-0 space-y-3 rounded-2xl border border-border bg-card p-3 text-card-foreground shadow-sm min-[390px]:p-4">
       <div className="flex items-center gap-2 text-sm font-medium text-primary"><MapPin size={17}/>Место встречи соляра</div>
@@ -63,7 +60,7 @@ export function SolarCityCard({ card, question, busy, onSelect, onPeriod }: {
           })}
         </div>
       </>}
-      <p className="text-sm leading-relaxed">{card.confirmDate ? question : cityPrompt}</p>
+      <p className="text-sm leading-relaxed">{card.confirmDate ? question : "Выберите город, в котором вы встретили или планируете встретить свой ДР. Если пока не знаете точно, укажите предполагаемый город."}</p>
       {choices.map(({key,title,city}) => city && <button type="button" key={key} aria-pressed={mode === key}
         className="flex min-h-12 w-full items-center justify-between rounded-xl border border-border p-3 text-left text-sm aria-pressed:border-primary aria-pressed:bg-primary/10"
         onClick={() => {setMode(key); setPlace(city); setDraft("");}}>
@@ -75,13 +72,9 @@ export function SolarCityCard({ card, question, busy, onSelect, onPeriod }: {
           setMode("search"); setDraft(label);
           setPlace(lat != null && lng != null ? { label, lat, lng } : undefined);
         }}/>
-      <label className="flex min-h-10 items-center gap-2 text-sm">
-        <input type="checkbox" className="size-4 accent-primary" checked={unknown} onChange={e => setUnknown(e.target.checked)}/>{unknownText}
-      </label>
-      {unknown && <p className="text-sm text-muted-foreground">Выбери город для предварительного расчёта. Дома, ASC и MC будут условными.</p>}
       <button type="button" disabled={!place || busy} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3 text-sm font-medium text-primary-foreground disabled:opacity-50"
-        onClick={() => place && onSelect({...place, provisional: unknown})}>Продолжить <ArrowRight size={16}/></button>
-      <p className="text-xs text-muted-foreground">Можно написать город в чате. Уточнение бесплатно.</p>
+        onClick={() => place && onSelect({...place, provisional})}>Продолжить <ArrowRight size={16}/></button>
+      <p className="text-xs text-muted-foreground">Место встречи ДР влияет на расчёт соляра. При изменении города прогноз можно пересчитать.</p>
     </fieldset>
   </div>;
 }

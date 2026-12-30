@@ -179,6 +179,12 @@ describe("output is verified independently of input", () => {
       facts,
     )).toBe("Год про смену формата работы, денег и опоры, без выдуманных положений.");
   });
+  it("rejects a refusal to read the already calculated next solar", () => {
+    expect(() => checkAnswer("Я не могу рассчитать соляр заранее.", facts)).toThrow(UnverifiedAnswer);
+    if (+period.asOf > Date.now())
+      expect(() => checkAnswer("Сейчас у тебя активен соляр 2027.", facts)).toThrow(UnverifiedAnswer);
+    expect(() => checkAnswer("Соляр 2027–2028. Солнце в Скорпионе в 6-м доме.", facts)).not.toThrow();
+  });
   it("rejects swapped solar nodes and accepts the calculated places", () => {
     const north = facts.solar!.planets.find((item) => item.planet === "Северный Узел")!;
     const south = facts.solar!.planets.find((item) => item.planet === "Южный Узел")!;

@@ -15,24 +15,36 @@ export function parsePlace(value: unknown): SolarPlace {
 
 function forms(name: string) {
   const n = normalizeCityQuery(name);
+  const genitive = /а$/.test(n) ? n.slice(0, -1) + "ы"
+    : /я$/.test(n) ? n.slice(0, -1) + "и"
+    : /ь$/.test(n) ? n.slice(0, -1) + "и"
+    : /й$/.test(n) ? n.slice(0, -1) + "я"
+    : /ия$/.test(n) ? n.slice(0, -1) + "и"
+    : /[бвгджзклмнпрстфхцчшщ]$/.test(n) ? n + "а"
+    : n;
   return [n, n.replace(/(?:а|я|ь|й|о|е)$/u, "") + "е", n.replace(/ь$/, "и"),
-    n.replace(/(?:а|я|ь|й)$/u, "") + "у", n.replace(/ия$/, "ии")];
+    n.replace(/(?:а|я|ь|й)$/u, "") + "у", n.replace(/ия$/, "ии"), genitive];
 }
 const catalog = CITIES.map(c => ({ ...c, keys: [c.name, ...(c.aliases ?? [])].flatMap(forms) }));
 
 export function textPlace(text: string, reply = false): SolarPlace | undefined {
   const q = normalizeCityQuery(text.replace(/[!?;:«»—]/g, " "));
-  if (/ (?:или|либо) |(?:^| )не (?:в|во) /.test(q)) return;
+  if (/ (?:или|либо) |(?:^| )не (?:в|во|для|на) /.test(q)) return;
   const found = catalog.filter(c => c.keys.some(k => {
     const at = (" " + q + " ").indexOf(" " + k + " ");
     if (at < 0) return false;
     const before = q.slice(0, at).trim();
     if (/(?:живу|родил(?:ся|ась)|перееду|работаю|учусь) (?:в|во)$/.test(before)) return false;
-    return (reply && !before) || /(?:^| )(?:в|во|город|городе|место|выбираю|будет|соляр|соляра|соляр (?:на )?\d{4}|встречу|встречаю)$/.test(before);
+    return (reply && !before) || /(?:^| )(?:в|во|для|на|город|городе|место|выбираю|будет|соляр|соляра|соляр (?:на )?\d{4}|встречу|встречаю)$/.test(before);
   }));
   if (found.length !== 1) return;
   const c = found[0];
   return { label: c.name, lat: c.lat, lng: c.lng };
+}
+
+export function asksSolarMove(text: string) {
+  return /другой город|измени\S*\s+город|сменить город|поменя\S*\s+город/i.test(text)
+    || (/(?:пересчита|пересч[её]т)/i.test(text) && /(?:для|на|в|во)\s+[\p{L}-]{3,}/iu.test(text));
 }
 
 export function homePlace(memories: { content: string }[]) {

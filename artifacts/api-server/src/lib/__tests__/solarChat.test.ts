@@ -498,6 +498,59 @@ it("restores a free city card, resumes the original once and scopes the result t
   expect(unknownNext.solarCard.uncertain).toBe(true);
 }, 30000);
 
+it("calculates the next solar on 30 December instead of treating it as already active", async () => {
+  const profile = { birthDate: "1993-11-16", birthTime: "12:00", birthLat: 51.48, birthLng: 0,
+    birthPlace: "Лондон", birthTimeUnknown: false, requestsUsed: 50, requestsBalance: 40 };
+  await db.insert(usersTable).values({ ...profile, sessionId: "owner" })
+    .onConflictDoUpdate({ target: usersTable.sessionId, set: profile });
+  const [chat] = await db.insert(conversations).values({ sessionId: "owner", title: "next-solar" }).returning();
+  const windows = solarWindows("1993-11-16");
+  output.text = "Обсудим, как этот год меняет работу, деньги и опору, без выдуманных положений.";
+  const before = inputs.length;
+  const first = await send(chat.id, "А теперь рассчитай мой следующий соляр.", null);
+  let answer = first;
+  if (first.includes("solarCard")) {
+    const asked = JSON.parse(first);
+    expect(asked.solarCard.selectedYear).toBe(windows[1].year);
+    expect(asked.solarCard.future).toBe(true);
+    expect(asked.solarCard.periods).toEqual(windows);
+    expect(asked.prompt).toMatch(/планируешь/i);
+    answer = await send(chat.id, "Лондон", null, undefined, false, {
+      solarReply: asked.solarCard.deliveryId,
+      solarPlace: { label: "Лондон", lat: 51.48, lng: 0 },
+      solarYear: windows[1].year,
+    });
+  }
+  expect(answer).toContain('"done":true');
+  expect(answer).toContain(`"year":${windows[1].year}`);
+  expect(answer).not.toContain("не могу рассчитать соляр заранее");
+  expect(inputs.length).toBe(before + 1);
+  expect(inputs.at(-1)).toContain("Возвращение ещё впереди");
+  expect(inputs.at(-1)).toContain(`Соляр ${windows[1].year}`);
+  expect(inputs.at(-1)).toContain("карта этого следующего соляра уже рассчитана");
+}, 30000);
+
+it("relocates the solar header and houses when asked to recalculate for Moscow", async () => {
+  const profile = { birthDate: "1993-11-16", birthTime: "12:00", birthLat: 51.48, birthLng: 0,
+    birthPlace: "Лондон", birthTimeUnknown: false, requestsUsed: 50, requestsBalance: 40 };
+  await db.insert(usersTable).values({ ...profile, sessionId: "owner" })
+    .onConflictDoUpdate({ target: usersTable.sessionId, set: profile });
+  const [chat] = await db.insert(conversations).values({ sessionId: "owner", title: "move-city" }).returning();
+  output.text = "Обсудим, как этот год меняет работу, деньги и опору, без выдуманных положений.";
+  expect(await send(chat.id, "Соляр 2027 в Лондоне", null)).toContain('"done":true');
+  const moved = await send(chat.id, "Пересчитай этот соляр для Москвы.", null);
+  expect(moved).toContain('"done":true');
+  expect(moved).toContain("Москва");
+  expect(inputs.at(-1)).toContain("Москва, Россия");
+  expect(inputs.at(-1)).not.toContain("Место встречи: Лондон");
+  const latest = (await db.select().from(messages).where(eq(messages.conversationId, chat.id)).orderBy(messages.id)).at(-1);
+  expect(latest?.chatContext?.solarPlace).toMatchObject({ label: "Москва", lat: 55.7558, lng: 37.6173 });
+  expect(latest?.chatContext?.solarHeader).toMatchObject({ place: "Москва, Россия", recalculated: true });
+  const unknown = JSON.parse(await send(chat.id, "Пересчитай этот соляр для Атлантиды.", null));
+  expect(unknown.solarCard).toBeTruthy();
+  expect((await db.select().from(messages).where(eq(messages.conversationId, chat.id)).orderBy(messages.id)).at(-1)?.chatContext?.solarPlace?.label).not.toBe("Атлантида");
+}, 30000);
+
 it("renames a two-planet stellium without asking the model again", async () => {
   const [chat] = await db.insert(conversations).values({ sessionId: "owner", title: "stellium-rename" }).returning();
   output.queue = ["В соляре стеллиум Марса и Юпитера. Обсудим карту года."];

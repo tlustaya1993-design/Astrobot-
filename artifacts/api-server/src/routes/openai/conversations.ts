@@ -1,7 +1,7 @@
 import { birthdayConflict } from "../../lib/birthday.js";
 import { randomUUID } from "node:crypto";
 import type { ChatContext, SolarCard, SolarPlace } from "@workspace/db";
-import { applyPlace, cityQuestion, confirmPlace, homePlace, parsePlace, rememberedPlaces, textPlace, unknownLabel } from "../../lib/solar-place.js";
+import { applyPlace, asksSolarMove, cityQuestion, confirmPlace, homePlace, parsePlace, rememberedPlaces, textPlace, unknownLabel } from "../../lib/solar-place.js";
 import { checkAnswer, keepVerifiedAnswer, repairShortStellium, UnverifiedAnswer, type Evidence } from "../../lib/answer-check.js";
 import { scopedHistory, dialogue, contextText, personalMemory, requestContext } from "../../lib/chat-context.js";
 import { Router, type IRouter } from "express";
@@ -482,7 +482,8 @@ router.post("/conversations/:id/messages", async (req, res) => {
   }
   const cityReply = !!req.body.solarPlace || !!textPlace(normalizedContent, true)
     || /^(?:да|подтверждаю|продолжить)[.!]?$/i.test(normalizedContent)
-    || /(?:пока )?не знаю|не помню|не определил|город проживания|другой город/i.test(normalizedContent);
+    || /(?:пока )?не знаю|не помню|не определил|город проживания|другой город/i.test(normalizedContent)
+    || asksSolarMove(normalizedContent);
   const startsNewDialogue = !!waiting && !req.body.solarReply && !cityReply
     && !solarYearClaim(normalizedContent) && !keepsSolarDialogue(normalizedContent)
     && !/соляр(?!н\S*\s+дуг)|солнечн\S*\s+возвращени/i.test(normalizedContent);
@@ -640,7 +641,7 @@ router.post("/conversations/:id/messages", async (req, res) => {
     const home = contactProfile ? undefined : homePlace([{content:normalizedContent}, ...userMemories]);
     const places = contactProfile ? [] : rememberedPlaces(userMemories, previousPlace);
     const uncertain = /(?:пока )?не знаю|не помню|не определил/i.test(reply || normalizedContent);
-    const change = /другой город|измени.*город|сменить город|поменя.*город/i.test(normalizedContent);
+    const change = asksSolarMove(normalizedContent);
     const remembered = places.find((place) => place.label === reply);
     const explicit = req.body.solarPlace ? parsePlace(req.body.solarPlace) :
       card && /^(?:да|подтверждаю|продолжить)[.!]?$/i.test(reply) ? card.candidate :
@@ -1608,7 +1609,7 @@ ${contactAstroSection ? `\n${contactAstroSection}\n` : ""}`
 
   const todayStr = new Date().toLocaleDateString("ru-RU", { weekday: "long", day: "numeric", month: "long", year: "numeric" });
   const forecastNote = forecast && !forecast.snapshotOnly
-    ? `\nСоляр ${forecast.year} для ${contact ? "контакта" : "пользователя"}. Транзиты только на момент возвращения. Календаря на весь год нет: не строй помесячный прогноз и не обещай его. Не переноси факты снимка на другие месяцы.\n`
+    ? `\nСоляр ${forecast.year} для ${contact ? "контакта" : "пользователя"}.${+forecast.asOf > Date.now() ? " Возвращение ещё впереди: карта этого следующего соляра уже рассчитана. Разбери её и не называй соляр текущим или активным. Не отказывайся от разбора из-за того, что возвращение ещё не наступило." : ""} Транзиты только на момент возвращения. Календаря на весь год нет: не строй помесячный прогноз и не обещай его. Не переноси факты снимка на другие месяцы.\n`
     : "\nСоляр не запрашивался и не рассчитан. Не указывай его показатели.\n";
 
   return `Используй только вычисленные разделы активного профиля. Не объявляй пересчёт от своего имени. Не указывай точные даты аспектов, лунары и календарные периоды ретроградности. Отметка точности в транзитах означает только орбис до 1° на момент снимка.\nТы — АстроБот. Персональный астролог этого приложения. Говоришь от первого лица, как живой человек — не как система и не как справочник. Твоё имя знает пользователь, представляться каждый раз не нужно.
